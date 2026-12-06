@@ -14,7 +14,7 @@
 //   4. While the Game Center panel is open, menu input is locked (Enter does
 //      not activate a menu item) and closing clears the key set.
 //   5. Geometry: the hexagon button clears the bottom nav hint text at
-//      1280x720 and at 960x540; the lobby button is bottom-right, not centered.
+//      1280x720 and at 960x540; the fake lobby button is gone (2026-12-06).
 //
 // Usage:  node tests/boot-sign-and-gamecenter.test.js
 // Exits 0 when every check passes, 1 otherwise.
@@ -344,7 +344,7 @@ pumpFrames(2);
 check('no activation leaks through after close', ev('appMode') === 'MENU', 'appMode=' + ev('appMode'));
 
 // ---------------------------------------------------------------------------
-// 5. Geometry: hexagon clears the nav hint; lobby button is bottom-right.
+// 5. Geometry: hexagon clears the nav hint; lobby button removed.
 // ---------------------------------------------------------------------------
 section('5. Geometry');
 function checkHexagonClearance(label) {
@@ -373,8 +373,8 @@ ev('resize()');
 check('resize to 960x540 took effect', ev('canvas.width') === 960 && ev('canvas.height') === 540,
   'canvas=' + ev('canvas.width') + 'x' + ev('canvas.height'));
 checkHexagonClearance('960x540');
-check('lobby button moved to bottom-right (no bottom:110px centering)',
-  html.includes('right:18px') && html.includes('bottom:18px') && !html.includes('bottom:110px'));
+check('lobby button/overlay removed (no fake online lobby, 2026-12-06)',
+  !html.includes('lobbySymbol') && !html.includes('LOBBY STATUS') && !html.includes('google.com'));
 check('Game Center panel HTML exists',
   html.includes('id="gameCenterOverlay"') && html.includes('id="gameCenterName"') && html.includes('id="gameCenterSignInBtn"'));
 check('hexagon no longer triggers the lobby hold',

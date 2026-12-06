@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <title>NEO-VECTR — Pure Code Prototype (HTML)</title>
+  <title>∞SNIP3</title>
   <style>
     html, body { margin:0; padding:0; height:100%; background:#000; overflow:hidden; }
     canvas { display:block; width:100vw; height:100vh; image-rendering: pixelated; }
@@ -260,7 +260,7 @@ function installAudioUnlockHooks(logFn){
     lobbyPassword: '',     // optional
     snip3Hud: false,
     seedStr: '',          // empty = auto
-    seedOverlay: true,    // show seed briefly at run start
+    seedOverlay: false,   // show seed briefly at run start (off by default; Settings toggle)
     debugOnMenu: false,    // show debug panel while in menus
     debugHudVisible: false,   // Current HUD visibility state (hidden by default)
   };
@@ -416,6 +416,40 @@ function installAudioUnlockHooks(logFn){
   function saveGameCenter(){
     try { STORE.set(LS_GAMECENTER, JSON.stringify(gameCenter)); } catch {}
   }
+
+  // SNIP3 best run (score + level reached), per Game Center profile
+  // ('guest' when nobody is signed in). Persisted so a score-attack run
+  // survives closing the tab.
+  const LS_BEST = 'NEO-VECTR_snip3_best_v1';
+  let snip3Best = {}; // { profileName: {score, level, at} }
+  let snip3NewBest = false; // set when the just-finished run beat the best
+  function loadSnip3Best(){
+    try {
+      const raw = STORE.get(LS_BEST);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      if (!obj || typeof obj !== 'object') return;
+      for (const [k, v] of Object.entries(obj)) {
+        if (v && isFinite(v.score) && isFinite(v.level)) {
+          snip3Best[k] = { score: Math.max(0, v.score | 0), level: Math.max(1, v.level | 0), at: v.at || 0 };
+        }
+      }
+    } catch {}
+  }
+  function snip3BestKey(){ return gameCenter.active || 'guest'; }
+  function getSnip3Best(){ return snip3Best[snip3BestKey()] || null; }
+  function recordSnip3Best(score, level){
+    score = Math.max(0, score | 0); level = Math.max(1, level | 0);
+    const key = snip3BestKey();
+    const prev = snip3Best[key];
+    snip3NewBest = !prev || score > prev.score || (score === prev.score && level > prev.level);
+    if (snip3NewBest) {
+      snip3Best[key] = { score, level, at: Date.now() };
+      try { STORE.set(LS_BEST, JSON.stringify(snip3Best)); } catch {}
+      log('INFO', `SNIP3: NEW BEST ${score} (level ${level}) for ${key}`);
+    }
+    return snip3NewBest;
+  }
   function gameCenterActiveName(){ return gameCenter.active; }
   function gameCenterSignIn(name){
     name = String(name || '').trim().slice(0, 24);
@@ -558,6 +592,8 @@ function installAudioUnlockHooks(logFn){
   let appMode = 'BOOT_WAIT'; // BOOT_WAIT, BOOT, MENU, GAME, PAUSE, VICTORY, GAMEOVER
   let bootT0 = 0;
   const BOOT_MIN_DURATION_MS = 5200;
+  const BOOT_SKIP_AFTER_MS = 1000; // any input after this skips the boot splash
+  let bootFailSafeTid = 0;
   let bootFlash = 0;
   let bootSignHold = 0; // peak-hold for the audio-driven neon sign turn-on (Moses cannon)
   let menuSel = 0;
@@ -580,6 +616,7 @@ function installAudioUnlockHooks(logFn){
   // Initialize persisted settings (must occur after settings + setDebugVisible exist)
   loadSettings();
   loadGameCenter();
+  loadSnip3Best();
   // Force debug HUD hidden on every boot (never start with debug visible)
   settings.debugOnMenu = false;
   settings.debugHudVisible = false;
@@ -762,16 +799,6 @@ function installAudioUnlockHooks(logFn){
 
     // Let the Moses boot cannon play fully; start menu music after it ends.
     scheduleMenuMusicAfterBoot();
-  }
-
-  // Simulated ping for local players (realistic 20-80ms range)
-  function getPlayerPing(playerId) {
-    if (!onlineFeaturesEnabled()) return null;
-// In real online game, this would query actual network latency
-    // For now, simulate based on player ID (deterministic)
-    const basePing = 25;
-    const variance = playerId * 7; // Slight variation per player
-    return basePing + variance + Math.floor(Math.random() * 15);
   }
 
   function showLobbyOverlay(tapMode=false){
@@ -1599,6 +1626,7 @@ window.addEventListener('keyup', (e) => {
   // only (the single entry point), after initPlayers/resetP1Systems.
   function initSnip3Run(){
     const p1 = players[0];
+    snip3NewBest = false;
     if (p1) { p1.score = 0; p1.lives = SNIP3_START_LIVES; }
     snip3Level = 1;
     initSnip3Level(1);
@@ -1638,6 +1666,7 @@ window.addEventListener('keyup', (e) => {
     gameOverEnterT0 = performance.now();
     appMode = 'GAMEOVER';
     const p1 = players[0];
+    recordSnip3Best(p1 ? p1.score : 0, snip3Level);
     log('INFO', `SNIP3: GAME OVER — score ${p1 ? p1.score : 0}, reached level ${snip3Level}`);
   }
 
@@ -2333,9 +2362,8 @@ function startMenuMusic(){
       };
 
       // Fail-safe: if something weird happens (metadata never loads, etc), still progress.
-      // IMPORTANT: do not cut the boot sound short. Prefer duration-based timing.
+      // The splash is skippable (skipBoot) — a paying player never waits it out.
       let fallbackMs = Math.max(20000, BOOT_MIN_DURATION_MS + 2000);
-      let bootFailSafeTid = 0;
       const armFailSafe = () => {
         // If duration is known, wait for it (plus a small buffer).
         const dur = Number(bootAudioEl.duration);
@@ -2352,6 +2380,20 @@ function startMenuMusic(){
       setTimeout(() => { if (appMode === 'BOOT') goMenu(); }, 1800);
     }
   }
+
+  // Skip the boot splash: stop the cannon, cancel the fail-safe, go to menu.
+  // Menu music starts immediately (scheduleMenuMusicAfterBoot sees boot ended).
+  function skipBoot(){
+    if (appMode !== 'BOOT') return false;
+    if (performance.now() - bootT0 < BOOT_SKIP_AFTER_MS) return false;
+    if (bootFailSafeTid) { clearTimeout(bootFailSafeTid); bootFailSafeTid = 0; }
+    try { if (bootAudioEl) { bootAudioEl.onended = null; bootAudioEl.pause(); } } catch {}
+    log('INFO', 'Boot skipped by player');
+    goMenu();
+    return true;
+  }
+  window.addEventListener('pointerdown', () => { skipBoot(); });
+  window.addEventListener('keydown', () => { skipBoot(); });
 
   let _firstInteractionDone = false;
   function firstInteraction(){
@@ -2780,7 +2822,7 @@ function startMenuMusic(){
     ctx.textBaseline = 'top';
     ctx.font = `700 18px system-ui`;
     ctx.fillStyle = 'rgba(255,255,255,0.95)';
-    ctx.fillText(`LOBBY (${playerCount}/8)`, x + w/2, y + 12);
+    ctx.fillText(`PLAYERS (${playerCount}/8)`, x + w/2, y + 12);
     
     // Divider line
     ctx.strokeStyle = 'rgba(120,255,255,0.20)';
@@ -2808,14 +2850,7 @@ function startMenuMusic(){
       ctx.arc(x + 50, py + 7, 6, 0, Math.PI * 2);
       ctx.fill();
       
-      // Ping (simulated) - only in online/co-op
-      const ping = getPlayerPing(i);
-      if (ping != null) {
-        ctx.fillStyle = ping < 50 ? 'rgba(80,255,140,0.85)' : 
-                      ping < 80 ? 'rgba(255,220,80,0.85)' : 
-                      'rgba(255,90,90,0.85)';
-        ctx.fillText(`${ping}ms`, x + 70, py);
-      }
+      // No ping: there is no online play yet, so no fake numbers.
 
       // Status
       const status = p.alive ? 'ALIVE' : 'DEAD';
@@ -2827,7 +2862,7 @@ function startMenuMusic(){
     ctx.textAlign = 'center';
     ctx.font = `500 11px system-ui`;
     ctx.fillStyle = 'rgba(255,255,255,0.45)';
-    ctx.fillText(isMenu ? 'Hold TAB or hold the logo' : 'Hold TAB to view', x + w/2, y + h - 18);
+    ctx.fillText('Hold TAB to view', x + w/2, y + h - 18);
   }
 
   // ---------------------------
@@ -3304,7 +3339,7 @@ function startMenuMusic(){
     ctx.globalCompositeOperation = 'source-over';
     ctx.font = `500 ${Math.floor(tubeH*0.36)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = `rgba(255,255,255,${0.25 + 0.35*ramp})`;
-    ctx.fillText('POWERING UP...', x, y + tubeH*1.05);
+    ctx.fillText(t >= 1 ? 'PRESS ANYTHING TO SKIP' : 'POWERING UP...', x, y + tubeH*1.05);
 
     // Canon boot tagline - ALWAYS VISIBLE above HUD
     ctx.textBaseline = 'top';
@@ -3908,6 +3943,12 @@ function drawMenuScreen(now){
     ctx.font = `700 ${Math.floor(fs*0.20)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.26)';
     ctx.fillText('FORGED IN SILENCE • BORN OF NEON', a.cx, a.cy*0.70 + fs*0.28);
+    const menuBest = getSnip3Best();
+    if (menuBest && menuBest.score > 0) {
+      ctx.font = `700 ${Math.floor(fs*0.20)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+      ctx.fillStyle = 'rgba(255,220,90,0.55)';
+      ctx.fillText(`BEST ${String(menuBest.score).padStart(6, '0')} • LEVEL ${menuBest.level}`, a.cx, a.cy*0.70 + fs*0.52);
+    }
     ctx.textBaseline = 'middle';
 
     // Menu list
@@ -4068,6 +4109,12 @@ function drawMenuScreen(now){
     ctx.font = `600 ${Math.floor(fs*0.34)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.fillText(`SCORE ${String(score).padStart(6, '0')}   LEVEL ${snip3Level}`, a.cx, a.cy*0.58);
+    const best = getSnip3Best();
+    if (best) {
+      ctx.font = `700 ${Math.floor(fs*0.30)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+      ctx.fillStyle = snip3NewBest ? 'rgba(255,220,90,0.95)' : 'rgba(255,255,255,0.55)';
+      ctx.fillText(snip3NewBest ? `NEW BEST!  ${String(best.score).padStart(6, '0')}` : `BEST ${String(best.score).padStart(6, '0')}   LEVEL ${best.level}`, a.cx, a.cy*0.64);
+    }
 
     ctx.font = `600 ${Math.floor(fs*0.28)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.30)';
@@ -4801,6 +4848,8 @@ function drawMenuScreen(now){
     }
 
     if (appMode === 'BOOT') {
+      if (anyGamepadPressed()) skipBoot();
+      if (appMode !== 'BOOT') { requestAnimationFrame(frameLoop); return; }
       drawBootScreen(now);
       requestAnimationFrame(frameLoop);
       return;
@@ -5377,12 +5426,12 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
     },
     
     // Utility
-    version: 'v1.0.0',
+    version: 'v1.0.1',
     build: '2026.01.22',
     help() {
       console.log(`
 ╔═══════════════════════════════════════════╗
-║  NEO-VECTR ∞SNIP3 Testing API v1.0.0     ║
+║  NEO-VECTR ∞SNIP3 Testing API v1.0.1     ║
 ╚═══════════════════════════════════════════╝
 
 NEOVECTR.menu
@@ -5682,67 +5731,6 @@ Examples:
 -->
 
 
-<!-- Lobby Symbol Button -->
-<div id="lobbySymbol" title="Hold to view lobby"
- style="
- position:absolute;
- right:18px;
- bottom:18px;
- cursor:pointer;
- opacity:0.92;
- user-select:none;
- -webkit-user-select:none;
- width:86px;
- height:46px;
- display:flex;
- align-items:center;
- justify-content:center;
- border-radius:14px;
- background:rgba(0,0,0,0.35);
- box-shadow:0 0 18px rgba(160,255,255,0.18);
- ">
-  <!-- Rainbow neon border box -->
-  <div style="
-    position:absolute; inset:0;
-    border-radius:14px;
-    padding:2px;
-    background:linear-gradient(90deg, rgba(255,110,199,0.85), rgba(126,234,255,0.85), rgba(255,233,120,0.85));
-    -webkit-mask: 
-      linear-gradient(#000 0 0) content-box, 
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-            mask-composite: exclude;
-    pointer-events:none;
-  "></div>
-
-  <!-- Top neon symbol (cyan) -->
-  <svg width="34" height="24" viewBox="0 0 68 48" aria-hidden="true" style="
-    filter: drop-shadow(0 0 6px rgba(140,255,255,0.75)) drop-shadow(0 0 14px rgba(140,255,255,0.35));
-  ">
-    <!-- left loop -->
-    <path d="M26 12 C12 12, 6 20, 6 24 C6 28, 12 36, 26 36 C38 36, 46 24, 34 24 C22 24, 30 36, 42 36 C56 36, 62 28, 62 24 C62 20, 56 12, 42 12 C30 12, 22 24, 34 24" 
-          fill="none" stroke="rgba(140,255,255,0.95)" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
-    <!-- subtle inner glow -->
-    <path d="M26 12 C12 12, 6 20, 6 24 C6 28, 12 36, 26 36 C38 36, 46 24, 34 24 C22 24, 30 36, 42 36 C56 36, 62 28, 62 24 C62 20, 56 12, 42 12 C30 12, 22 24, 34 24" 
-          fill="none" stroke="rgba(255,255,255,0.35)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  </svg>
-</div>
-<div id="lobbyOverlay" style="
- display:none;
- position:fixed;
- inset:0;
- background:rgba(0,0,0,0.85);
- color:#7fffd4;
- font-family:monospace;
- z-index:9999;
- padding:40px;
-">
- <h2>LOBBY STATUS</h2>
- <div id="lobbyStatus"></div>
- <div id="lobbyPing"></div>
- <p style="opacity:0.6;margin-top:24px;">release to close</p>
-</div>
-
 <!-- NEO-VECTR Game Center sign-in (local arcade profile, no server) -->
 <div id="gameCenterOverlay" style="
  display:none;
@@ -5784,37 +5772,6 @@ Examples:
  </div>
 </div>
 
-<script>
-(function(){
- const sym = document.getElementById('lobbySymbol');
- const ov = document.getElementById('lobbyOverlay');
- const st = document.getElementById('lobbyStatus');
- const pg = document.getElementById('lobbyPing');
-
- function open(){
-   ov.style.display='block';
-   const online = navigator.onLine;
-   st.textContent = 'Connection: ' + (online ? 'ONLINE' : 'OFFLINE');
-   if(online){
-     const t0 = performance.now();
-     fetch('https://www.google.com/favicon.ico',{mode:'no-cors'}).finally(()=>{
-       const ping = Math.round(performance.now()-t0);
-       pg.textContent = 'Ping: ' + ping + ' ms';
-     });
-   } else pg.textContent='';
- }
- function close(){ ov.style.display='none'; }
-
- sym.addEventListener('mousedown', open);
- window.addEventListener('mouseup', close);
- window.addEventListener('keydown', e=>{
-   if(e.key === 'Tab'){ e.preventDefault(); open(); }
- });
- window.addEventListener('keyup', e=>{
-   if(e.key === 'Tab') close();
- });
-})();
-</script>
 
 <script>
 // NEO-VECTR Game Center panel wiring (uses window.NEOVECTR.gameCenter).

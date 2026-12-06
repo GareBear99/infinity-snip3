@@ -1,19 +1,37 @@
-Infinity ∞SNIP3 — Project v3
+∞SNIP3 (Infinity Snipe) — NEO-VECTR INC
+========================================
 
-Run:
-- Open index.html in a modern browser (Chrome/Edge/Firefox).
-- Local files: some browsers restrict audio autoplay; press any key/click once at boot to unlock audio.
+HOW TO PLAY
+Unzip this folder anywhere and open index.html in a modern browser
+(Chrome, Edge, Firefox, Safari). No install, no internet needed.
+Keep the audio/ folder next to index.html.
 
-Key fixes in v3:
-- Settings are scrollable (wheel/trackpad scrolls list; click-drag also scrolls).
-- Default: 1 player; Debug HUD hidden by default.
-- Boot sound "Moses Laser Cannon" retry logic improved (opts.attempts supported).
-- Network layer shipped but disabled by default; single-player/local play will not attempt any connections unless explicitly enabled via window.SNIP3_NET_CONFIG.
+THE GAME
+Neon pie-slice arena combat. Your lasers ricochet off the arena walls —
+bank shots around corners, but watch out: your own ricochet can kill you.
 
-Network enabling (optional/dev):
-- In devtools console before loading network.js, set:
-  window.SNIP3_NET_CONFIG = { enabled:true, signalingUrl:'wss://YOUR_SERVER', allowMusicStream:false, offlineOnly:false };
+MODES
+- ∞ SNIP3 (main): solo vs enemy tanks. 10 hand-built levels, then endless
+  scaling. 3 lives, score, level-clear bonuses. Four enemy types: basic,
+  fast, multi-shot spread, and armoured (2 HP).
+- LOCAL VS: same-screen versus for 2-8 players (gamepads recommended;
+  keyboard/mouse drives player 1). Custom seed option included.
+- Online VS is NOT in this build (menu says "SOON" — that's honest).
 
-Files:
-- js/ contains modular systems (not required by index.html unless you integrate them per INTEGRATION_GUIDE.md).
-- audio/ contains the included sfx/music assets.
+CONTROLS (Player 1)
+- WASD ............ move
+- Mouse ........... aim
+- Left click ...... fire (ricochet laser)
+- Space (hold) .... charge shot
+- Shift ........... boost dash
+- Arrow keys ...... alternate aim / charge (Arrow Up)
+- Esc ............. pause / back
+- Gamepad ......... left stick move, right stick aim, triggers fire/boost
+- Touch ........... left half of screen moves, right half aims (P1 only)
+
+Settings, volume, your local arcade profile name, and your best SNIP3
+score/level (per profile) are saved on your device.
+
+Boot splash: press any key/click after 1 second to skip straight to the menu.
+
+See LICENSE for license terms.
