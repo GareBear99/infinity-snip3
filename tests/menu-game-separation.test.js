@@ -263,7 +263,9 @@ check('no alert was shown', sandbox.__alerts.length === 0);
 section('2. Menu -> start SNIP3');
 NEO.menu.goto('MAIN');
 const mainItems = NEO.menu.getItems();
-check('main menu has 4 items', mainItems.length === 4, 'got ' + mainItems.length);
+check('main menu has 5 items (ROYALE added 2026-12-06)', mainItems.length === 5, 'got ' + mainItems.length);
+check('main menu item 2 is ROYALE', mainItems[2] && mainItems[2].label === 'ROYALE',
+  'got ' + (mainItems[2] && mainItems[2].label));
 NEO.menu.select(0);
 NEO.menu.activate();
 check('activating item 0 enters GAME', ev('appMode') === 'GAME', 'appMode=' + ev('appMode'));

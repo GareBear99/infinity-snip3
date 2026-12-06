@@ -16,6 +16,9 @@ MODES
   fast, multi-shot spread, and armoured (2 HP).
 - LOCAL VS: same-screen versus for 2-8 players (gamepads recommended;
   keyboard/mouse drives player 1). Custom seed option included.
+- ROYALE: battle royale — you + 99 AI, everyone in their own pie slice
+  behind their own barrier. The pie closes in as players fall; last
+  alive wins. Your placement and kills show at the end.
 - Online VS is NOT in this build (menu says "SOON" — that's honest).
 
 CONTROLS (Player 1)

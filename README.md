@@ -8,6 +8,7 @@ Neon pie-slice arena combat. One hit kills — including your own ricochet.
 
 - **∞ SNIP3** — solo score attack: enemy tanks (4 types), 10 levels + endless, 3 lives, score + level-clear bonuses. Your best score/level saves per local Game Center profile.
 - **VS MODE** — local versus for 2–8 players on one machine (gamepads for players 2+).
+- **ROYALE** — battle royale: you + 99 AI, everyone spawns in their own equal pie slice behind their own barrier. As players fall, the pie re-slices slowly (one slice every 2 seconds) toward the alive count. Last alive wins; your placement and kills show at the end. (Online royale is not in this build — the 99 are AI.)
 - **SETTINGS / CREDITS** — volume, per-sound toggles, seed, display options.
 
 Online play is **not** in this build. The menu says so ("ONLINE VS (SOON)").

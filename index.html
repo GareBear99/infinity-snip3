@@ -648,12 +648,23 @@ function installAudioUnlockHooks(logFn){
   let pauseEnterT0 = 0;
 
   // Game modes
-  let gameMode = 'SNIP3'; // VS, SNIP3
+  let gameMode = 'SNIP3'; // SNIP3, VS, ROYALE
 
   // VS round state
   let winnerId = -1;
   let victoryTimer = 0;
   let victoryEnterT0 = 0;
+
+  // ROYALE state (Gary 2026-12-06): PvP pie slices scale to any player
+  // count — up to 99 opponents, and you make 100 for battle royale.
+  // Everyone spawns in their own equal slice behind their own barrier.
+  // As players die the pie re-slices slowly (one slice per 2 s) toward
+  // the alive count, so the circle visibly closes in instead of jumping.
+  const ROYALE_PLAYERS = 100;
+  const ROYALE_SHRINK_STEP = 2.0; // seconds per slice step
+  let royaleSlices = ROYALE_PLAYERS; // current pie slice count
+  let royaleShrinkT = 0;             // time accumulated toward next step
+  let royalePlacement = 0;           // your finishing place (0 = still in)
 
   // SNIP3 game-over state (mirrors the VICTORY trio above)
   let gameOverTimer = 0;
@@ -689,18 +700,19 @@ function installAudioUnlockHooks(logFn){
   // place that turns a config into a running game.
   // ---------------------------------------------------------------------------
   const pendingConfig = {
-    mode: 'SNIP3',   // 'SNIP3' | 'VS'
-    players: 1,      // 1..8 (SNIP3 forces 1, VS requires >= 2)
+    mode: 'SNIP3',   // 'SNIP3' | 'VS' | 'ROYALE'
+    players: 1,      // 1..8 (SNIP3 forces 1, VS requires >= 2, ROYALE forces 100)
     seed: '',        // '' = AUTO (normalized by normalizeSeed)
     coop: false,
   };
   let activeConfig = null; // config the current run was built from (null in menu)
 
   function normalizeConfig(c) {
-    const mode = (c && c.mode === 'VS') ? 'VS' : 'SNIP3';
+    const mode = (c && (c.mode === 'VS' || c.mode === 'ROYALE')) ? c.mode : 'SNIP3';
     let players = Math.max(1, Math.min(8, (c && c.players | 0) || 1));
     if (mode === 'SNIP3') players = 1;
     if (mode === 'VS') players = Math.max(2, players);
+    if (mode === 'ROYALE') players = ROYALE_PLAYERS; // you + 99
     return {
       mode,
       players,
@@ -741,6 +753,9 @@ function installAudioUnlockHooks(logFn){
     snip3StateT = 0;
     snip3LevelT = 0;
     snip3LastBonus = 0;
+    royaleSlices = ROYALE_PLAYERS;
+    royaleShrinkT = 0;
+    royalePlacement = 0;
     tSec = 0;
     keys.clear();
     aimMode = 'mouse';
@@ -766,6 +781,7 @@ function installAudioUnlockHooks(logFn){
     initPlayers();        // exactly once, after seeding
     resetP1Systems();     // lasers/sparks/charge/boost/cooldowns (+ SNIP3 enemies)
     if (c.mode === 'SNIP3') initSnip3Run(); // score/lives reset + level 1 enemies
+    if (c.mode === 'ROYALE') initRoyaleRun(); // stagger AI first shots
     syncPlayerCountSelect();
     appMode = 'GAME';     // flip mode LAST, after the world exists
     menuPage = 'MAIN';
@@ -794,7 +810,8 @@ function installAudioUnlockHooks(logFn){
     menuEnterT0 = performance.now();
     menuPageEnterT0 = menuEnterT0;
     // Keep selection consistent with the mode we were in.
-    menuSel = (menuPage === 'MAIN' && gameMode === 'VS') ? 1 : 0;
+    menuSel = (menuPage === 'MAIN' && gameMode === 'VS') ? 1
+            : (menuPage === 'MAIN' && gameMode === 'ROYALE') ? 2 : 0;
     prevMenuSel = menuSel;
 
     // Let the Moses boot cannon play fully; start menu music after it ends.
@@ -969,6 +986,27 @@ function installAudioUnlockHooks(logFn){
     'G': [
       [[0.78,0.22],[0.58,0.12],[0.32,0.18],[0.22,0.34],[0.22,0.66],[0.32,0.82],[0.58,0.88],[0.78,0.78],[0.78,0.58],[0.58,0.58]]
     ],
+    // Added for ROYALE / placement text (2026-12-06): without these,
+    // "ROYALE OVER" and "#98 OF 100" rendered with holes.
+    'A': [ [[0.18,0.88],[0.50,0.12],[0.82,0.88]], [[0.32,0.58],[0.68,0.58]] ],
+    'F': [ [[0.82,0.12],[0.18,0.12]], [[0.18,0.12],[0.18,0.88]], [[0.18,0.50],[0.68,0.50]] ],
+    'L': [ [[0.22,0.12],[0.22,0.88],[0.80,0.88]] ],
+    'U': [ [[0.20,0.12],[0.20,0.70],[0.34,0.88],[0.66,0.88],[0.80,0.70],[0.80,0.12]] ],
+    'W': [ [[0.14,0.12],[0.28,0.88],[0.50,0.38],[0.72,0.88],[0.86,0.12]] ],
+    'Y': [ [[0.18,0.12],[0.50,0.48],[0.82,0.12]], [[0.50,0.48],[0.50,0.88]] ],
+    '#': [
+      [[0.38,0.12],[0.32,0.88]], [[0.68,0.12],[0.62,0.88]],
+      [[0.16,0.38],[0.84,0.38]], [[0.16,0.64],[0.84,0.64]]
+    ],
+    '0': [ _polyCircle(0.5,0.5,0.36,18) ],
+    '1': [ [[0.36,0.28],[0.54,0.12],[0.54,0.88]], [[0.32,0.88],[0.74,0.88]] ],
+    '2': [ [[0.26,0.30],[0.42,0.14],[0.66,0.16],[0.78,0.34],[0.70,0.52],[0.24,0.88],[0.80,0.88]] ],
+    '4': [ [[0.62,0.88],[0.62,0.12],[0.18,0.62],[0.84,0.62]] ],
+    '5': [ [[0.78,0.14],[0.28,0.14],[0.24,0.46],[0.62,0.42],[0.78,0.58],[0.70,0.80],[0.44,0.88],[0.22,0.76]] ],
+    '6': [ [[0.72,0.22],[0.44,0.14],[0.26,0.36],[0.22,0.68],[0.38,0.86],[0.64,0.86],[0.78,0.70],[0.66,0.52],[0.38,0.54],[0.22,0.68]] ],
+    '7': [ [[0.20,0.14],[0.82,0.14],[0.44,0.88]] ],
+    '8': [ _polyCircle(0.5,0.30,0.20,14), _polyCircle(0.5,0.68,0.24,14) ],
+    '9': [ [[0.28,0.78],[0.56,0.86],[0.74,0.64],[0.78,0.32],[0.62,0.14],[0.36,0.14],[0.22,0.30],[0.34,0.48],[0.62,0.46],[0.78,0.32]] ],
   };
 
   function drawTubePolyline(pts, x, y, s, color, power=1.0, innerColor=null){
@@ -1339,7 +1377,36 @@ window.addEventListener('keyup', (e) => {
   const COLORS = PLAYER_COLORS;
 
   function colorForIndex(i){
+    // Small games keep the hand-picked palette. A 100-player royale needs
+    // 100 tell-apart slice colours, so spread hues evenly around the wheel.
+    if (playerCount > PLAYER_COLORS.length) {
+      const h = (i * 360 / playerCount) % 360;
+      const s = 0.85, l = 0.62;
+      const c = (1 - Math.abs(2 * l - 1)) * s;
+      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+      const m = l - c / 2;
+      let r = 0, g = 0, b = 0;
+      if (h < 60)       { r = c; g = x; }
+      else if (h < 120) { r = x; g = c; }
+      else if (h < 180) { g = c; b = x; }
+      else if (h < 240) { g = x; b = c; }
+      else if (h < 300) { r = x; b = c; }
+      else              { r = c; b = x; }
+      return {
+        name: `P${i + 1}`,
+        r: Math.round((r + m) * 255),
+        g: Math.round((g + m) * 255),
+        b: Math.round((b + m) * 255),
+      };
+    }
     return PLAYER_COLORS[i % PLAYER_COLORS.length];
+  }
+
+  // Ship/hitbox scale: full size up to 8 players, shrinking as the pie
+  // divides further so 100 ships still fit their slices.
+  function shipScale(){
+    if (playerCount <= 8) return 1;
+    return clamp(Math.sqrt(8 / playerCount), 0.35, 1);
   }
 
   const players = [];
@@ -1349,20 +1416,21 @@ window.addEventListener('keyup', (e) => {
   // at least one interesting ricochet / line-of-sight break per player.
   const barriers = [];
 
-  function initBarriers(){
+  function initBarriers(count){
+    const n = Math.max(1, (count | 0) || playerCount);
     barriers.length = 0;
     const a = arena();
 
-    // Seeded barrier profile (depends on currentSeed + playerCount)
+    // Seeded barrier profile (depends on currentSeed + slice count)
     // Keep lightweight: one chord per slice.
     const baseR = a.r * randRange(0.52, 0.62);
     const rot = randRange(0, TAU); // rotation inside the slice
-    for (let i=0;i<playerCount;i++){
+    for (let i=0;i<n;i++){
       // Same angular convention as initPlayers (slice 0 starts at the top,
       // -PI/2): the old base of 0 put each barrier 90 degrees away from the
       // slice it belongs to.
-      const angMin = -Math.PI/2 + (TAU * i) / playerCount;
-      const angMax = -Math.PI/2 + (TAU * (i+1)) / playerCount;
+      const angMin = -Math.PI/2 + (TAU * i) / n;
+      const angMax = -Math.PI/2 + (TAU * (i+1)) / n;
       const mid = (angMin + angMax) * 0.5 + (rot * 0.06 * randSign());
       const span = (angMax - angMin);
 
@@ -1376,8 +1444,9 @@ window.addEventListener('keyup', (e) => {
       const x1 = a.cx + Math.cos(a1)*r;
       const y1 = a.cy + Math.sin(a1)*r;
 
-      // store center distance for spawn safety
-      barriers.push({ slice:i, x0,y0,x1,y1, r });
+      // store center distance for spawn safety; colour follows the slice
+      // owner (re-slicing in ROYALE reassigns it to the new owner).
+      barriers.push({ slice:i, x0,y0,x1,y1, r, color: colorForIndex(i), occupied: true });
     }
   }
 
@@ -1392,7 +1461,9 @@ window.addEventListener('keyup', (e) => {
     const sliceA0 = -Math.PI/2;
     const sliceW  = TAU / Math.max(1, playerCount);
 
-    const minSep = a.r * 0.16;          // tuned for 8-way melee without overlap
+    // Tuned for 8-way melee without overlap; at 100 slices the pie itself
+    // separates spawns, so the extra separation demand scales down.
+    const minSep = a.r * 0.16 * shipScale();
     const angMargin = Math.min(sliceW * 0.18, 0.30); // keep away from slice borders
     const rMin = a.r * 0.54;
     const rMax = a.r * 0.80;
@@ -1418,8 +1489,12 @@ window.addEventListener('keyup', (e) => {
         const ang = randRange(baseAngMin, baseAngMax);
         // slightly vary radius but keep outside barrier
         const rr  = randRange(spawnRMin, rMax);
-        const x = Math.cos(ang)*rr;
-        const y = Math.sin(ang)*rr;
+        // Absolute arena coordinates (barriers/enemies already are; the old
+        // centre-relative spawn teleported to the ring edge on frame one
+        // when constrainToSlice clamped it, instead of spawning behind
+        // the slice barrier).
+        const x = a.cx + Math.cos(ang)*rr;
+        const y = a.cy + Math.sin(ang)*rr;
 
         // keep away from center line (helps "spawn behind barrier" feeling)
         if (rr < spawnRMin) continue;
@@ -1440,17 +1515,17 @@ window.addEventListener('keyup', (e) => {
       const mid = sliceA0 + (i+0.5)*sliceW;
 
       // attempt a "smart" spawn first, then degrade gracefully
-      const s = trySpawn(i, 28) || trySpawn(i, 8) || {x:Math.cos(mid)*a.r*0.66, y:Math.sin(mid)*a.r*0.66, ang:mid, rr:a.r*0.66};
+      const s = trySpawn(i, 28) || trySpawn(i, 8) || {x:a.cx+Math.cos(mid)*a.r*0.66, y:a.cy+Math.sin(mid)*a.r*0.66, ang:mid, rr:a.r*0.66};
 
       // tiny seeded jitter (keeps it from looking stamped, but still deterministic)
       const jA = randRange(-sliceW*0.03, sliceW*0.03);
       const jR = randRange(-a.r*0.008, a.r*0.008);
       const ang = s.ang + jA;
       const rr  = clamp(s.rr + jR, rMin, rMax);
-      const x = Math.cos(ang)*rr;
-      const y = Math.sin(ang)*rr;
+      const x = a.cx + Math.cos(ang)*rr;
+      const y = a.cy + Math.sin(ang)*rr;
 
-      const col = COLORS[i % COLORS.length];
+      const col = colorForIndex(i);
 
       players.push({
         id: i+1,
@@ -1469,7 +1544,7 @@ window.addEventListener('keyup', (e) => {
         // reads it, so it must exist from spawn (it was missing entirely,
         // which crashed the first gameplay frame).
         trail: [],
-        trailMax: 32,
+        trailMax: playerCount > 8 ? 10 : 32, // 100 trails stay cheap
         // Slice confinement: constrainToSlice(), drawPlayerSlices() and the
         // no-input drift in step() all read angMin/angMax (and driftT); they
         // were never initialized, so every coordinate turned to NaN on the
@@ -1898,9 +1973,11 @@ window.addEventListener('keyup', (e) => {
 
   function drawPlayerSlices(){
     const a = arena();
+    // ROYALE: only living slices draw — the pie closes over the fallen.
+    const list = (gameMode === 'ROYALE') ? players.filter(p => p.alive) : players;
 
     // soft fill wedges (subtle)
-    for (const p of players){
+    for (const p of list){
       const j = (p.id === 0) ? sliceShakeAng : 0;
       const a0 = p.angMin + j;
       const a1 = p.angMax + j;
@@ -1914,7 +1991,7 @@ window.addEventListener('keyup', (e) => {
     }
 
     // wedge boundary lines
-    for (const p of players){
+    for (const p of list){
       const j = (p.id === 0) ? sliceShakeAng : 0;
       const a0 = p.angMin + j;
       const c = p.color;
@@ -1924,7 +2001,7 @@ window.addEventListener('keyup', (e) => {
     }
 
     // outer slice arcs (color-coded)
-    for (const p of players){
+    for (const p of list){
       const j = (p.id === 0) ? sliceShakeAng : 0;
       const a0 = p.angMin + j;
       const a1 = p.angMax + j;
@@ -1941,12 +2018,14 @@ window.addEventListener('keyup', (e) => {
   function drawBarriers(){
     if (!barriers.length) return;
     for (const B of barriers){
-      const c = colorForIndex(B.slice);
+      if (gameMode === 'ROYALE' && B.occupied === false) continue; // empty slice
+      const c = B.color || colorForIndex(B.slice);
       neonLine(B.x0,B.y0,B.x1,B.y1, 2.0, 10.0, 0.65, 0.12, c);
     }
   }
 
   function drawPlayerTrail(p){
+    if (gameMode === 'ROYALE' && !p.alive) return;
     const tr = p.trail;
     if (tr.length < 2) return;
     for (let i=1;i<tr.length;i++){
@@ -2510,7 +2589,7 @@ function startMenuMusic(){
   const SPARK_MAX = 220;
 
   function spawnExplosion(x,y,power){
-    const n = Math.floor(26 + 46*power);
+    const n = Math.floor((26 + 46*power) * (playerCount > 8 ? 0.5 : 1));
     for (let i=0;i<n;i++){
       const ang = Math.random()*Math.PI*2;
       const sp = (260 + 720*Math.random()) * (0.55 + 0.75*power);
@@ -2524,7 +2603,7 @@ function startMenuMusic(){
         r: 255,
         g: 140 + Math.floor(90*Math.random()),
         b: 60 + Math.floor(30*Math.random()),
-        size: 1.4 + 2.4*Math.random() + 1.8*power,
+        size: (1.4 + 2.4*Math.random() + 1.8*power) * shipScale(),
       });
     }
     if (sparks.length > SPARK_MAX) sparks.splice(0, sparks.length - SPARK_MAX);
@@ -2588,14 +2667,30 @@ function startMenuMusic(){
 
   function eliminatePlayer(p, x, y, byId){
     if (!p || !p.alive) return;
+    const aliveBefore = players.filter(pp => pp.alive).length;
     p.alive = false;
     playZapSfx();
     spawnExplosion(x,y,1.1);
-    log('INFO', `VS: P${p.id+1} eliminated${(byId!=null && byId>=0)?` by P${byId+1}`:''}`);
+    log('INFO', `${gameMode}: P${p.id} eliminated${(byId!=null && byId>=0)?` by P${byId+1}`:''}`);
 
-    if (gameMode === 'VS') {
+    if (gameMode === 'VS' || gameMode === 'ROYALE') {
       const alive = players.filter(pp => pp.alive);
-      if (alive.length <= 1) {
+      if (gameMode === 'ROYALE') {
+        // Kill credit (not for a self-ricochet).
+        if (byId != null && byId >= 0 && byId !== p.id - 1 && players[byId]) {
+          players[byId].score = (players[byId].score | 0) + 1;
+        }
+        // Your placement is how many were alive when you fell.
+        if (p.id === 1) royalePlacement = aliveBefore;
+        log('INFO', `ROYALE: ${alive.length} alive`);
+        // Your run ends on your placement (no spectator mode yet); the
+        // last alive overall wins the royale.
+        if (p.id === 1 || alive.length <= 1) {
+          if (alive.length === 1 && alive[0].id === 1) royalePlacement = 1;
+          const w = alive.length ? alive[0].id - 1 : byId;
+          endVsRound((w == null || w < 0) ? 0 : w);
+        }
+      } else if (alive.length <= 1) {
         // winnerId is a 0-based index (the victory screen shows
         // PLAYER ${winnerId+1}); p.id is 1-based, byId is already 0-based.
         const w = alive.length ? alive[0].id - 1 : byId;
@@ -2681,6 +2776,7 @@ function startMenuMusic(){
   // Player ship draw
   // ---------------------------
   function drawPlayerShip(p, isP1){
+    if (gameMode === 'ROYALE' && !p.alive) return; // out of the royale
     const sx = p.x + (isP1 ? playerShakeX : 0);
     const sy = p.y + (isP1 ? playerShakeY : 0);
 
@@ -2688,7 +2784,7 @@ function startMenuMusic(){
     const fX = Math.cos(ang), fY = Math.sin(ang);
     const rX = -fY, rY = fX;
 
-    const s = 18;
+    const s = 18 * shipScale();
     const tip   = {x: sx + fX * (2.2*s), y: sy + fY*(2.2*s)};
     const left  = {x: sx + fX * (-1.0*s) + rX*(0.9*s), y: sy + fY*(-1.0*s) + rY*(0.9*s)};
     const right = {x: sx + fX * (-1.0*s) - rX*(0.9*s), y: sy + fY*(-1.0*s) - rY*(0.9*s)};
@@ -2722,7 +2818,8 @@ function startMenuMusic(){
     }
 
     // Aim feeler
-    neonLine(sx,sy, sx+p.aimX*40, sy+p.aimY*40, 1.2, 6.0, 0.35, 0.06, {r:255,g:180,b:255});
+    const feeler = Math.max(14, 40 * shipScale());
+    neonLine(sx,sy, sx+p.aimX*feeler, sy+p.aimY*feeler, 1.2, 6.0, 0.35, 0.06, {r:255,g:180,b:255});
 
     // P1 charge aura
     if (isP1 && charge > 0.01) {
@@ -2822,7 +2919,9 @@ function startMenuMusic(){
     ctx.textBaseline = 'top';
     ctx.font = `700 18px system-ui`;
     ctx.fillStyle = 'rgba(255,255,255,0.95)';
-    ctx.fillText(`PLAYERS (${playerCount}/8)`, x + w/2, y + 12);
+    ctx.fillText(gameMode === 'ROYALE'
+      ? `ROYALE — ${aliveCount()} ALIVE / ${ROYALE_PLAYERS}`
+      : `PLAYERS (${playerCount}/8)`, x + w/2, y + 12);
     
     // Divider line
     ctx.strokeStyle = 'rgba(120,255,255,0.20)';
@@ -2836,8 +2935,10 @@ function startMenuMusic(){
     ctx.textAlign = 'left';
     ctx.font = `600 14px ui-monospace, monospace`;
     
-    for (let i = 0; i < playerCount; i++) {
+    const maxRows = Math.max(0, Math.floor((h - 110) / 35));
+    for (let i = 0; i < Math.min(playerCount, players.length, maxRows); i++) {
       const p = players[i];
+      if (!p) continue;
       const py = y + 50 + i * 35;
       
       // Player number
@@ -2868,19 +2969,18 @@ function startMenuMusic(){
   // ---------------------------
   // Lasers
   // ---------------------------
-  function spawnLaserFromP1(power){
-    const p1 = players[0];
+  function spawnLaserFor(p, power, lifeScale){
     const pwr = clamp(power, 0, 1);
-    const dx = p1.aimX, dy = p1.aimY;
+    const dx = p.aimX, dy = p.aimY;
     const speed = 1450 + 900*pwr;
-    const maxLife = 0.38 + 0.22*pwr;
+    const maxLife = (0.38 + 0.22*pwr) * (lifeScale || 1);
 
-    const head = 30;
-    const sx = p1.x + dx*head;
-    const sy = p1.y + dy*head;
+    const head = Math.max(10, 30 * shipScale());
+    const sx = p.x + dx*head;
+    const sy = p.y + dy*head;
 
     lasers.push({
-      ownerId: 0,
+      ownerId: p.id - 1, // 0-based, matches the hit checks
       x: sx, y: sy,
       px: sx, py: sy,
       vx: dx*speed, vy: dy*speed,
@@ -2895,9 +2995,13 @@ function startMenuMusic(){
 
     playShootSfx();
 
-    const kick = 28 + 65*pwr;
-    p1.vx -= dx * kick;
-    p1.vy -= dy * kick;
+    const kick = (28 + 65*pwr) * shipScale();
+    p.vx -= dx * kick;
+    p.vy -= dy * kick;
+  }
+
+  function spawnLaserFromP1(power){
+    spawnLaserFor(players[0], power);
   }
 
   function drawLasers(){
@@ -3033,9 +3137,11 @@ function startMenuMusic(){
 
   function collidePlayerWithBarrier(p){
     if (!barriers.length) return;
-    const PR = 18;
-    for (const B of barriers){
-      if (B.slice !== p.sliceIndex) continue; // barrier belongs to player's slice (0-based; p.id is 1-based)
+    const PR = 18 * shipScale();
+    // One barrier per slice, indexed by slice (0-based; p.id is 1-based).
+    const own = barriers[p.sliceIndex];
+    for (const B of (own && own.slice === p.sliceIndex) ? [own] : barriers){
+      if (B.slice !== p.sliceIndex) continue;
       const cp = closestPointOnSeg(p.x,p.y, B.x0,B.y0,B.x1,B.y1);
       const dx = p.x - cp.x;
       const dy = p.y - cp.y;
@@ -3159,7 +3265,74 @@ function startMenuMusic(){
     victoryTimer = 0;
     victoryEnterT0 = performance.now();
     appMode = 'VICTORY';
-    log('INFO', `VS: Winner P${winnerId+1}`);
+    log('INFO', `${gameMode}: Winner P${winnerId+1}`);
+  }
+
+  // ---------------------------
+  // ROYALE: you + 99, one slice + barrier each, pie closes in
+  // ---------------------------
+  // Fresh royale: stagger the AI's first shots deterministically so the
+  // opening second isn't 99 lasers at once.
+  function initRoyaleRun(){
+    royaleSlices = ROYALE_PLAYERS;
+    royaleShrinkT = 0;
+    royalePlacement = 0;
+    for (let i = 0; i < players.length; i++) {
+      players[i].score = 0;
+      // Wide stagger: the first AI shots spread over ~9 s, not one volley.
+      players[i].cooldown = 1.0 + ((i * 0.37) % 9.0);
+    }
+    log('INFO', `ROYALE: ${players.length} players, ${royaleSlices} slices`);
+  }
+
+  // Re-divide the pie among the living: equal slices again, in angular
+  // order, one fresh barrier per slice in the owner's colour. Players
+  // keep their positions; constrainToSlice slides anyone the closing
+  // pie has pushed across a seam back inside their slice.
+  function resliceRoyale(n){
+    const a = arena();
+    const alive = players.filter(p => p.alive);
+    // The pie keeps `count` slices even when fewer are alive: empty
+    // slices stay dark while the count creeps down one step at a time.
+    // (Capping count at the alive count would jump straight there and
+    // defeat the slow close.)
+    const count = Math.max(1, n | 0);
+    const key = (p) => {
+      let ang = Math.atan2(p.y - a.cy, p.x - a.cx) + Math.PI / 2;
+      ang %= TAU; if (ang < 0) ang += TAU;
+      return ang;
+    };
+    alive.sort((p, q) => key(p) - key(q));
+    const sliceW = TAU / count;
+    for (let k = 0; k < alive.length; k++) {
+      // Spread the living evenly over the remaining slices so empty
+      // slices are distributed, not clustered in one wedge.
+      const idx = Math.min(count - 1, Math.floor(k * count / Math.max(1, alive.length)));
+      alive[k].sliceIndex = idx;
+      alive[k].angMin = -Math.PI / 2 + idx * sliceW;
+      alive[k].angMax = -Math.PI / 2 + (idx + 1) * sliceW;
+    }
+    initBarriers(count);
+    for (const B of barriers) B.occupied = false;
+    for (const p of alive) {
+      const B = barriers[p.sliceIndex];
+      if (B) { B.color = p.color; B.occupied = true; }
+    }
+    royaleSlices = count;
+    log('INFO', `ROYALE: pie re-sliced to ${count} (${alive.length} alive)`);
+  }
+
+  // Deaths set the target; the slice count steps down ONE per interval
+  // so the pie creeps closed slowly instead of jumping.
+  function updateRoyale(dt){
+    if (gameMode !== 'ROYALE') return;
+    const alive = aliveCount();
+    if (royaleSlices <= alive) { royaleShrinkT = 0; return; }
+    royaleShrinkT += dt;
+    if (royaleShrinkT >= ROYALE_SHRINK_STEP) {
+      royaleShrinkT = 0;
+      resliceRoyale(royaleSlices - 1);
+    }
   }
 
   function sampleGamepadForPlayer(playerIndex, padIndex){
@@ -3396,6 +3569,7 @@ function startMenuMusic(){
     return [
       { labelFn: (now) => snip3MenuLabel(now), action: () => { startGame({ mode: 'SNIP3' }); log('INFO','Mode: ∞ SNIP3 (infinite sniper)'); } },
       { label: 'VS MODE', action: () => { menuPage = 'VS_PRE'; menuSel = 0; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); log('INFO','VS: Pre-menu opened'); } },
+      { label: 'ROYALE', action: () => { startGame({ mode: 'ROYALE' }); log('INFO','Mode: ROYALE (you + 99, one slice each)'); } },
       { label: 'SETTINGS', action: () => { 
         menuPage = 'SETTINGS'; 
         menuSel = 0;
@@ -4062,10 +4236,15 @@ function drawMenuScreen(now){
     ctx.textBaseline = 'middle';
 
     // Header
-    drawTubeText('ROUND OVER', a.cx, a.cy*0.40, Math.floor(fs*0.70), 'rgba(175,75,255,ALPHA)', 0.80 + 0.20*pulse, 0.16);
+    const isRoyale = (gameMode === 'ROYALE');
+    drawTubeText(isRoyale ? 'ROYALE OVER' : 'ROUND OVER', a.cx, a.cy*0.40, Math.floor(fs*0.70), 'rgba(175,75,255,ALPHA)', 0.80 + 0.20*pulse, 0.16);
 
-    const winLabel = (winnerId >= 0) ? `PLAYER ${winnerId+1} WINS` : 'WINNER';
-    const c = colorForIndex((winnerId>=0)?winnerId:0);
+    const winLabel = isRoyale
+      ? (royalePlacement === 1 ? 'YOU WIN' : `#${royalePlacement || ROYALE_PLAYERS} OF ${ROYALE_PLAYERS}`)
+      : (winnerId >= 0) ? `PLAYER ${winnerId+1} WINS` : 'WINNER';
+    const c = isRoyale
+      ? (players[0] ? players[0].color : colorForIndex(0))
+      : colorForIndex((winnerId>=0)?winnerId:0);
     // drawTubeText is the tube-lettering primitive (the old neonText call
     // referenced a function that never existed, so the victory screen threw
     // a ReferenceError on its first frame).
@@ -4073,7 +4252,9 @@ function drawMenuScreen(now){
 
     ctx.font = `600 ${Math.floor(fs*0.28)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.30)';
-    ctx.fillText('Last alive wins.', a.cx, a.cy*0.65);
+    ctx.fillText(isRoyale
+      ? `Kills ${players[0] ? (players[0].score | 0) : 0} — last alive wins.`
+      : 'Last alive wins.', a.cx, a.cy*0.65);
 
     ctx.textBaseline = 'bottom';
     ctx.font = `600 ${Math.floor(fs*0.24)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
@@ -4164,6 +4345,19 @@ function drawMenuScreen(now){
     for (const e of enemies) {
       if (e.alive) drawEnemyTank(e);
     }
+  }
+
+  function drawRoyaleHud(){
+    if (gameMode !== 'ROYALE') return;
+    const p1 = players[0];
+    if (!p1) return;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
+    ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.fillText(`ROYALE   ${aliveCount()} ALIVE   KILLS ${p1.score | 0}`, canvas.width / 2, 12);
   }
 
   function drawSnip3Hud(){
@@ -4476,8 +4670,9 @@ function drawMenuScreen(now){
 
       // A dead SNIP3 tank doesn't move, drift, or leave a trail while it
       // waits for the respawn / game-over timer (VS dead players keep the
-      // old drift behaviour — untouched).
-      if (gameMode === 'SNIP3' && !p.alive) continue;
+      // old drift behaviour — untouched). Dead ROYALE players are out:
+      // their slice goes dark and the pie closes over it.
+      if ((gameMode === 'SNIP3' || gameMode === 'ROYALE') && !p.alive) continue;
 
       // Inputs
       let move = {x:0,y:0,mag:0};
@@ -4488,6 +4683,33 @@ function drawMenuScreen(now){
         move = p1Input.move;
         aim = p1Input.aim;
         hasControl = true;
+      } else if (gameMode === 'ROYALE') {
+        // AI opponent: patrol its own slice (the drift below moves it),
+        // aim at the nearest living rival with a wobble, and fire on a
+        // staggered cooldown. Same laser, same ricochet, same self-hit
+        // rule as everyone else — the barrier is its cover.
+        let target = null, bestD2 = Infinity;
+        for (const q of players) {
+          if (q === p || !q.alive) continue;
+          const ddx = q.x - p.x, ddy = q.y - p.y;
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 < bestD2) { bestD2 = d2; target = q; }
+        }
+        if (target) {
+          const baseAng = Math.atan2(target.y - p.y, target.x - p.x);
+          const wob = 0.40 * Math.sin(tSec * 0.7 + p.id * 1.7);
+          aim = { x: Math.cos(baseAng + wob), y: Math.sin(baseAng + wob), active: true };
+          p.cooldown = Math.max(0, (p.cooldown || 0) - dt);
+          if (p.cooldown <= 0 && bestD2 < (arena().r * 1.2) ** 2) {
+            p.aimX = aim.x; p.aimY = aim.y;
+            // Shorter-ranged AI shots: full-range lasers from 99 guns
+            // cross the whole pie and thin the field in seconds.
+            spawnLaserFor(p, 0.15, 0.45);
+            // Slow cadence: a royale should breathe, not volley.
+            p.cooldown = 16.0 + ((p.id * 0.53) % 10.0);
+          }
+        }
+        // move stays zero here: the no-control drift below patrols the slice.
       } else {
         // Players 2-4: prefer gamepads 1-3 (indices 1..3)
         const gp = sampleGamepadForPlayer(i, i-1); // P1 is keyboard/mouse; P2.. map to pads 0.. (no double-control)
@@ -4502,10 +4724,18 @@ function drawMenuScreen(now){
       if (!hasControl) {
         p.driftT += dt;
         const mid = (p.angMin + p.angMax) * 0.5;
-        const wob = 0.30 * Math.sin(p.driftT * (0.55 + 0.12*p.id));
+        // Patrol wobble scales with slice width (0.30 rad is a whole
+        // neighbourhood at 100 slices; the slice is only 0.063 rad wide).
+        const wobAmp = Math.min(0.30, (p.angMax - p.angMin) * 0.35);
+        const wob = wobAmp * Math.sin(p.driftT * (0.55 + 0.12*p.id));
         const ang = mid + wob;
         const a = arena();
-        const rr = a.r * (0.40 + 0.06*Math.sin(p.driftT * 0.9 + p.id));
+        // ROYALE patrol stays OUTSIDE the slice barrier (spawn side), so
+        // the barrier remains cover; drifting to 0.40r would abandon it
+        // and cluster everyone in the middle.
+        const rr = (gameMode === 'ROYALE')
+          ? a.r * (0.70 + 0.07*Math.sin(p.driftT * 0.9 + p.id))
+          : a.r * (0.40 + 0.06*Math.sin(p.driftT * 0.9 + p.id));
         const tx = a.cx + Math.cos(ang) * rr;
         const ty = a.cy + Math.sin(ang) * rr;
         const ddx = tx - p.x;
@@ -4630,6 +4860,8 @@ function drawMenuScreen(now){
 
     // SNIP3: enemies, level machine, death/respawn timers.
     if (gameMode === 'SNIP3') updateSnip3(dt);
+    // ROYALE: the pie closes in as players fall.
+    if (gameMode === 'ROYALE') updateRoyale(dt);
 
     // Lasers update + ricochet off screen edges
     const minX = LASER_RADIUS;
@@ -4704,9 +4936,9 @@ function drawMenuScreen(now){
 
       if (L.safeTime !== undefined) L.safeTime = Math.max(0, L.safeTime - dt);
       // Player hits
-      const PLAYER_HIT_R = 18;
+      const PLAYER_HIT_R = 18 * shipScale();
       if (!L.noSelfHit && ((L.safeTime ?? 0) <= 0)) {
-        if (gameMode === 'VS') {
+        if (gameMode === 'VS' || gameMode === 'ROYALE') {
           let removed = false;
           for (const p of players) {
             if (!p.alive) continue;
@@ -5157,6 +5389,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
     drawTouchSticks();
     drawLobbyOverlay(); // NEW: Draw lobby overlay if visible
     drawSnip3Hud(); // SCORE / LEVEL / LIVES + level banners (SNIP3 only)
+    drawRoyaleHud(); // ALIVE / KILLS (ROYALE only)
 
     applyBrightnessPass();
 
@@ -5259,7 +5492,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
     // Game creation & control
     game: {
       start(mode, options = {}) {
-        if (!['SNIP3', 'VS'].includes(mode)) throw new Error(`Invalid mode: ${mode}`);
+        if (!['SNIP3', 'VS', 'ROYALE'].includes(mode)) throw new Error(`Invalid mode: ${mode}`);
         // Single entry point: startGame() builds the world exactly once from
         // the merged config (draft + overrides). This also fixes the old
         // order bug (players were placed before the seed was applied) and
@@ -5297,7 +5530,10 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
             score: p.score
           })),
           seed: currentSeed,
-          isPaused: appMode === 'PAUSE'
+          isPaused: appMode === 'PAUSE',
+          alive: aliveCount(),
+          slices: gameMode === 'ROYALE' ? royaleSlices : players.length,
+          placement: royalePlacement
         };
       }
     },
