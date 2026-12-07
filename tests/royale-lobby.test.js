@@ -249,17 +249,18 @@ check('AI default normal', items[1].includes('AI DIFFICULTY: NORMAL'), items[1])
 check('no re-slice tuning in lobby', !items.join(' ').includes('RE-SLICE'), items.join(' | '));
 check('rounds default first to 1', items[2].includes('FIRST TO 1'), items[2]);
 check('map Tiniest smallest 1x', items[3]==='MAP: Tiniest (1x — SMALLEST)', items[3]);
-check('start summary', items[4].includes('START ROYALE — Tiniest • 100 SLICES'), items[4]);
-check('only playable map is Tiniest', ev("ROYALE_MAPS.filter(m=>m.playable).length")===1 && ev("ROYALE_MAPS[0].worldScale")===1);
+check('shrink slider present', items[4].includes('CIRCLE SHRINK:'), items[4]);
+check('start summary', items[5].includes('START ROYALE — Tiniest • 100 SLICES'), items[5]);
+check('giant maps playable, Tiniest smallest', ev("ROYALE_MAPS.filter(m=>m.playable).length")===4 && ev("ROYALE_MAPS[0].worldScale")===1 && ev("ROYALE_MAPS[3].name")==='Giant');
 
 section('1. Tune lobby');
 ev("pendingConfig.royalePlayers=12; pendingConfig.royaleAiDiff='hard'; pendingConfig.royaleFirstTo=3;");
 items=NEO.menu.getItems().map(i=>i.label);
-check('summary reflects tuning', items[4].includes('12 SLICES • AI HARD • FIRST TO 3'), items[4]);
-NEO.menu.select(5); NEO.menu.activate(); // BACK
+check('summary reflects tuning', items[5].includes('12 SLICES • AI HARD • FIRST TO 3'), items[5]);
+NEO.menu.select(6); NEO.menu.activate(); // BACK
 check('back to main', ev('menuPage')==='MAIN');
 NEO.menu.select(2); NEO.menu.activate();
-NEO.menu.select(4); NEO.menu.activate(); // START
+NEO.menu.select(5); NEO.menu.activate(); // START
 check('tuned players/slices/barriers', ev('players.length')===12 && ev('royaleSlices')===12 && ev('barriers.length')===12);
 check('spawn behind barrier all', ev(`players.every(p=>{const a=arena();return Math.hypot(p.x-a.cx,p.y-a.cy)>barriers[p.sliceIndex].r;})`));
 check('AI hard assigned', ev("players.slice(1).every(p=>p.isAI&&p.aiDiff==='hard')"));
@@ -283,7 +284,7 @@ check('next round fresh tuned pie', ev('royaleRound')===2 && ev('players.length'
 
 section('3. Clamps');
 NEO.game.quit();
-NEO.game.start('ROYALE',{royalePlayers:500,royaleFirstTo:500,royaleAiDiff:'bogus',royaleMap:'huge'});
+NEO.game.start('ROYALE',{royalePlayers:500,royaleFirstTo:500,royaleAiDiff:'bogus',royaleMap:'bogus'});
 check('clamped to 100/99/normal/Tiniest', ev('players.length')===100 && ev('royaleFirstTo')===99 && ev('royaleAiDiff')==='normal' && ev('royaleMap.name')==='Tiniest');
 NEO.game.quit();
 NEO.game.start('ROYALE',{players:4});

@@ -258,7 +258,7 @@ NEO.menu.select(2);
 NEO.menu.activate();
 check('ROYALE opens pre-royale lobby', ev('menuPage') === 'ROYALE_LOBBY', 'page=' + ev('menuPage'));
 check('lobby map is Tiniest', NEO.menu.getItems().some(i => i.label.includes('MAP: Tiniest')), JSON.stringify(NEO.menu.getItems().map(i=>i.label)));
-NEO.menu.select(4); // START ROYALE
+NEO.menu.select(5); // START ROYALE
 NEO.menu.activate();
 check('enters GAME', ev('appMode') === 'GAME', 'appMode=' + ev('appMode'));
 check('gameMode is ROYALE', ev('gameMode') === 'ROYALE', 'gameMode=' + ev('gameMode'));

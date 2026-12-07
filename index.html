@@ -664,12 +664,14 @@ function installAudioUnlockHooks(logFn){
   // a dead player's barrier wall is removed and their slice opens dark;
   // survivors keep their original slices and walls. NO re-slicing.
   const ROYALE_PLAYERS = 100;        // lobby maximum (you + 99 AI)
-  // Map scale structure (Gary 2026-12-07): the current map is "Tiniest",
-  // the smallest. Later maps will be insanely larger, so every map carries
-  // a worldScale the arena/camera can grow by; only Tiniest is playable
-  // now — larger entries join this list when they actually exist.
+  // Giant battle royale maps (Gary 2026-12-07): Tiniest is the smallest;
+  // Large/Huge/Giant are insanely larger worlds (worldScale multiplies the
+  // arena radius; the camera follows you and zooms out gently).
   const ROYALE_MAPS = [
     { id:'tiniest', name:'Tiniest', worldScale:1, playable:true },
+    { id:'large',   name:'Large',   worldScale:3, playable:true },
+    { id:'huge',    name:'Huge',    worldScale:6, playable:true },
+    { id:'giant',   name:'Giant',   worldScale:12, playable:true },
   ];
   let royaleTotal = ROYALE_PLAYERS;  // tuned player count this run
   let royaleAiDiff = 'normal';
@@ -680,6 +682,14 @@ function installAudioUnlockHooks(logFn){
   let royaleCountdown = 0;           // seconds left before fighting
   let royaleSlices = ROYALE_PLAYERS; // fixed pie slice count (never re-sliced)
   let royalePlacement = 0;           // your finishing place (0 = still in)
+  // Shrinking full circle (Gary 2026-12-07): as players die the whole
+  // circle slowly shrinks in realtime toward a radius proportional to the
+  // alive fraction — but NEVER below Tiniest size (the 1x arena radius).
+  // Death still just takes away their wall; slices never re-divide.
+  let royaleCircleR = 0;             // current circle radius (world px)
+  let royaleShrinkRate = 0.008;      // fraction of full radius per second
+  // Camera (giant maps): follows P1, zoom eases out with worldScale.
+  const cam = { x: 0, y: 0, zoom: 1, init: false };
 
   // SNIP3 game-over state (mirrors the VICTORY trio above)
   let gameOverTimer = 0;
@@ -731,7 +741,8 @@ function installAudioUnlockHooks(logFn){
     royalePlayers: 100,      // total incl. you, 2..100
     royaleAiDiff: 'normal',  // easy | normal | hard
     royaleFirstTo: 1,        // rounds first-to, 1..99, default 1
-    royaleMap: 'tiniest',    // current map; larger maps later
+    royaleMap: 'tiniest',    // tiniest | large | huge | giant
+    royaleShrink: 0.008,     // circle shrink, fraction of full radius/sec
     vsSlots: [
       {kind:'human',diff:'normal'},{kind:'human',diff:'normal'},
       {kind:'ai',diff:'normal'},{kind:'ai',diff:'normal'},
@@ -749,6 +760,7 @@ function installAudioUnlockHooks(logFn){
     const royaleAiDiff = (c && ['easy','normal','hard'].includes(c.royaleAiDiff)) ? c.royaleAiDiff : 'normal';
     const royaleFirstTo = Math.max(1, Math.min(99, (c && c.royaleFirstTo | 0) || 1));
     const royaleMap = ROYALE_MAPS.find(m => m.playable && m.id === (c && c.royaleMap)) || ROYALE_MAPS[0];
+    const royaleShrink = clamp((c && +c.royaleShrink) || 0.008, 0.002, 0.03);
     if (mode === 'ROYALE') players = royalePlayers; // you + AI to tuned count
     const vsHumans = Math.max(2, Math.min(8, (c && c.vsHumans | 0) || 2));
     const vsSlices = Math.max(2, Math.min(8, (c && c.vsSlices | 0) || players || 2));
@@ -776,7 +788,7 @@ function installAudioUnlockHooks(logFn){
       seed: normalizeSeed(c && c.seed != null ? c.seed : ''),
       coop: !!(c && c.coop),
       vsHumans, vsSlices: activeSlots.length, vsAiFill, vsFirstTo, vsJoined, vsPads, joinedCount, vsSlots, activeSlots,
-      royalePlayers, royaleAiDiff, royaleFirstTo, royaleMap: royaleMap.id, royaleMapName: royaleMap.name, royaleWorldScale: royaleMap.worldScale,
+      royalePlayers, royaleAiDiff, royaleFirstTo, royaleShrink, royaleMap: royaleMap.id, royaleMapName: royaleMap.name, royaleWorldScale: royaleMap.worldScale,
     };
   }
 
@@ -820,6 +832,8 @@ function installAudioUnlockHooks(logFn){
     snip3LastBonus = 0;
     royaleSlices = royaleTotal;
     royalePlacement = 0;
+    royaleCircleR = 0; // set full in initRoyaleRun (map known there)
+    cam.init = false;
     royaleCountdown = 0;
     tSec = 0;
     keys.clear();
@@ -845,6 +859,11 @@ function installAudioUnlockHooks(logFn){
     resetRoundState();
     gameMode = c.mode;
     playerCount = c.players;
+    // Map before generation: arena() scales by worldScale in ROYALE, so
+    // barriers/spawns must be built in the giant world, not Tiniest.
+    royaleMap = ROYALE_MAPS.find(m => m.id === c.royaleMap) || ROYALE_MAPS[0];
+    royaleShrinkRate = c.royaleShrink || 0.008;
+    cam.init = false;
     settings.seedStr = c.seed;
     settings.coop = c.coop;
     saveSettings();
@@ -1390,9 +1409,61 @@ window.addEventListener('keyup', (e) => {
   // ---------------------------
   // Arena
   // ---------------------------
+  function tiniestR(){ return Math.min(canvas.width, canvas.height) * 0.42; }
   function arena(){
-    const r = Math.min(canvas.width, canvas.height) * 0.42;
-    return { cx: canvas.width*0.5, cy: canvas.height*0.5, r: r };
+    const scale = (gameMode === 'ROYALE') ? (royaleMap.worldScale || 1) : 1;
+    return { cx: canvas.width*0.5, cy: canvas.height*0.5, r: tiniestR() * scale };
+  }
+  // Playable circle radius right now (ROYALE shrink; full elsewhere).
+  function circleR(){
+    const a = arena();
+    if (gameMode !== 'ROYALE' || !(royaleCircleR > 0)) return a.r;
+    return Math.min(a.r, Math.max(tiniestR(), royaleCircleR));
+  }
+  function circleTargetR(){
+    const a = arena();
+    const frac = royaleTotal > 0 ? aliveCount() / royaleTotal : 1;
+    // Proportional to alive fraction, floored at Tiniest — never below.
+    return Math.max(tiniestR(), a.r * frac);
+  }
+  function updateRoyaleShrink(dt){
+    if (gameMode !== 'ROYALE') return;
+    const a = arena();
+    if (!(royaleCircleR > 0)) royaleCircleR = a.r;
+    const target = circleTargetR();
+    if (royaleCircleR > target) {
+      royaleCircleR = Math.max(target, royaleCircleR - royaleShrinkRate * a.r * dt);
+    }
+    royaleCircleR = Math.max(tiniestR(), Math.min(a.r, royaleCircleR));
+  }
+  // Camera follows P1 on giant maps (identity on Tiniest/other modes).
+  function updateCamera(){
+    const a = arena();
+    const giant = gameMode === 'ROYALE' && (royaleMap.worldScale || 1) > 1;
+    const p1 = players[0];
+    const tx = giant && p1 ? p1.x : a.cx;
+    const ty = giant && p1 ? p1.y : a.cy;
+    const tz = giant ? Math.pow(royaleMap.worldScale, -0.25) : 1;
+    if (!cam.init) { cam.x = tx; cam.y = ty; cam.zoom = tz; cam.init = true; }
+    else {
+      cam.x += (tx - cam.x) * 0.12;
+      cam.y += (ty - cam.y) * 0.12;
+      cam.zoom += (tz - cam.zoom) * 0.12;
+    }
+    return cam;
+  }
+  function applyCamera(){
+    updateCamera();
+    ctx.translate(canvas.width*0.5, canvas.height*0.5);
+    ctx.scale(cam.zoom, cam.zoom);
+    ctx.translate(-cam.x, -cam.y);
+  }
+  function worldFromScreen(fb){
+    if (!cam.init || (cam.zoom === 1 && cam.x === canvas.width*0.5 && cam.y === canvas.height*0.5)) return fb;
+    return {
+      x: cam.x + (fb.x - canvas.width*0.5) / cam.zoom,
+      y: cam.y + (fb.y - canvas.height*0.5) / cam.zoom,
+    };
   }
 
 
@@ -2042,6 +2113,14 @@ window.addEventListener('keyup', (e) => {
   function drawArenaRing(){
     const a = arena();
     const c = {r:120,g:255,b:255};
+    if (gameMode === 'ROYALE' && circleR() < a.r - 1) {
+      // Shrinking full circle: bright ring at current radius (floor Tiniest).
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.beginPath(); ctx.arc(a.cx,a.cy,circleR(),0,Math.PI*2);
+      ctx.strokeStyle = 'rgba(255,90,120,0.55)'; ctx.lineWidth = 3 / Math.max(cam.zoom,0.2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(a.cx,a.cy,circleR(),0,Math.PI*2);
+      ctx.strokeStyle = 'rgba(255,90,120,0.15)'; ctx.lineWidth = 12 / Math.max(cam.zoom,0.2); ctx.stroke();
+    }
     ctx.globalCompositeOperation = 'lighter';
     ctx.beginPath();
     ctx.arc(a.cx,a.cy,a.r,0,Math.PI*2);
@@ -2067,7 +2146,7 @@ window.addEventListener('keyup', (e) => {
         ctx.globalCompositeOperation = 'source-over';
         ctx.beginPath();
         ctx.moveTo(a.cx, a.cy);
-        ctx.arc(a.cx, a.cy, a.r * 0.985, p.angMin, p.angMax);
+        ctx.arc(a.cx, a.cy, (gameMode==='ROYALE'?circleR():a.r) * 0.985, p.angMin, p.angMax);
         ctx.closePath();
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
         ctx.fill();
@@ -2082,7 +2161,7 @@ window.addEventListener('keyup', (e) => {
       ctx.globalCompositeOperation = 'lighter';
       ctx.beginPath();
       ctx.moveTo(a.cx, a.cy);
-      ctx.arc(a.cx, a.cy, a.r * 0.985, a0, a1);
+      ctx.arc(a.cx, a.cy, (gameMode==='ROYALE'?circleR():a.r) * 0.985, a0, a1);
       ctx.closePath();
       ctx.fillStyle = `rgba(${p.color.r},${p.color.g},${p.color.b},0.028)`;
       ctx.fill();
@@ -2093,8 +2172,9 @@ window.addEventListener('keyup', (e) => {
       const j = (p.id === 0) ? sliceShakeAng : 0;
       const a0 = p.angMin + j;
       const c = p.color;
-      const x0 = a.cx + Math.cos(a0)*a.r;
-      const y0 = a.cy + Math.sin(a0)*a.r;
+      const rr = (gameMode==='ROYALE'?circleR():a.r);
+      const x0 = a.cx + Math.cos(a0)*rr;
+      const y0 = a.cy + Math.sin(a0)*rr;
       neonLine(a.cx,a.cy, x0,y0, 1.3, 7.0, 0.22, 0.06, c);
     }
 
@@ -2106,7 +2186,7 @@ window.addEventListener('keyup', (e) => {
       const c = p.color;
       ctx.globalCompositeOperation = 'lighter';
       ctx.beginPath();
-      ctx.arc(a.cx, a.cy, a.r, a0, a1);
+      ctx.arc(a.cx, a.cy, (gameMode==='ROYALE'?circleR():a.r), a0, a1);
       ctx.strokeStyle = `rgba(${c.r},${c.g},${c.b},0.14)`;
       ctx.lineWidth = 2.0;
       ctx.stroke();
@@ -2117,6 +2197,7 @@ window.addEventListener('keyup', (e) => {
     if (!barriers.length) return;
     for (const B of barriers){
       if ((gameMode === 'ROYALE' || gameMode === 'VS') && B.occupied === false) continue; // empty slice
+      if (gameMode === 'ROYALE' && B.r > circleR()) continue; // outside shrinking circle
       const c = B.color || colorForIndex(B.slice);
       neonLine(B.x0,B.y0,B.x1,B.y1, 2.0, 10.0, 0.65, 0.12, c);
     }
@@ -3210,8 +3291,9 @@ function startMenuMusic(){
     if (ang < p.angMin) ang = p.angMin;
     if (ang > p.angMax) ang = p.angMax;
 
-    // Hard clamp radius inside arena.
-    const maxR = a.r;
+    // Hard clamp radius inside arena; in ROYALE the shrinking circle
+    // pushes you in (no damage) — never below Tiniest size.
+    const maxR = (gameMode === 'ROYALE') ? circleR() : a.r;
     const minR = 10;
     r = clamp(r, minR, maxR);
 
@@ -3248,6 +3330,7 @@ function startMenuMusic(){
     const own = barriers[p.sliceIndex];
     for (const B of (own && own.slice === p.sliceIndex) ? [own] : barriers){
       if (B.slice !== p.sliceIndex || B.occupied === false) continue;
+      if (gameMode === 'ROYALE' && B.r > circleR()) continue; // wall outside circle
       const cp = closestPointOnSeg(p.x,p.y, B.x0,B.y0,B.x1,B.y1);
       const dx = p.x - cp.x;
       const dy = p.y - cp.y;
@@ -3318,7 +3401,7 @@ function startMenuMusic(){
       ay = Math.sin(aimAngle);
     } else {
       const p1 = players[0];
-      const fb = fbFromClient(mouseX, mouseY);
+      const fb = worldFromScreen(fbFromClient(mouseX, mouseY));
       const fbX = fb.x;
       const fbY = fb.y;
       const dx = fbX - p1.x;
@@ -3466,6 +3549,8 @@ function startMenuMusic(){
     if (!keepMatch) { royaleRound = 1; royaleWins = 0; }
     royaleSlices = royaleTotal;
     royalePlacement = 0;
+    royaleCircleR = arena().r; // full circle; shrinks as players die
+    cam.init = false;
     royaleCountdown = 3.0;
     for (let i = 0; i < players.length; i++) {
       players[i].score = 0;
@@ -3797,11 +3882,12 @@ function startMenuMusic(){
     return items;
   }
 
-  // Pre-Royale lobby (Gary 2026-12-07): tune before the drop. Current map
-  // is Tiniest, the smallest; later maps are insanely larger (worldScale).
+  // Pre-Royale lobby (Gary 2026-12-07): tune before the drop — giant maps
+  // (Tiniest smallest, then Large/Huge/Giant), players, AI, rounds, and
+  // how fast the full circle shrinks as players die (floor: Tiniest).
   function royaleLobbySummary(){
     const pc = pendingConfig;
-    return `${ROYALE_MAPS.find(m=>m.id===pc.royaleMap)?.name || 'Tiniest'} • ${pc.royalePlayers} SLICES • AI ${pc.royaleAiDiff.toUpperCase()} • FIRST TO ${pc.royaleFirstTo}`;
+    return `${ROYALE_MAPS.find(m=>m.id===pc.royaleMap)?.name || 'Tiniest'} • ${pc.royalePlayers} SLICES • AI ${pc.royaleAiDiff.toUpperCase()} • FIRST TO ${pc.royaleFirstTo} • SHRINK ${(pc.royaleShrink*100).toFixed(1)}%/S`;
   }
   function menuItemsRoyaleLobby(){
     const pc = pendingConfig;
@@ -3827,11 +3913,16 @@ function startMenuMusic(){
         action: () => { pc.royaleFirstTo = pc.royaleFirstTo >= 99 ? 1 : Math.min(99, pc.royaleFirstTo + 5); } },
       { kind:'slider', key:'royaleMap',
         labelFn: () => { const m = ROYALE_MAPS.find(x=>x.id===pc.royaleMap) || ROYALE_MAPS[0];
-          return `MAP: ${m.name} (${m.worldScale}x — SMALLEST)`; },
+          return `MAP: ${m.name} (${m.worldScale}x${m.worldScale===1?' — SMALLEST':''})`; },
         onLeft: () => cycleMap(-1), onRight: () => cycleMap(1), action: () => cycleMap(1) },
+      { kind:'slider', key:'royaleShrink',
+        labelFn: () => `CIRCLE SHRINK: ${(pc.royaleShrink*100).toFixed(1)}%/S (FLOOR Tiniest)`,
+        onLeft: () => { pc.royaleShrink = Math.max(0.002, +(pc.royaleShrink - 0.002).toFixed(3)); },
+        onRight: () => { pc.royaleShrink = Math.min(0.03, +(pc.royaleShrink + 0.002).toFixed(3)); },
+        action: () => { pc.royaleShrink = pc.royaleShrink >= 0.03 ? 0.002 : Math.min(0.03, +(pc.royaleShrink + 0.004).toFixed(3)); } },
       { labelFn: () => `START ROYALE — ${royaleLobbySummary()}`,
         action: () => { startGame({ mode:'ROYALE', royalePlayers: pc.royalePlayers, royaleAiDiff: pc.royaleAiDiff,
-          royaleFirstTo: pc.royaleFirstTo, royaleMap: pc.royaleMap }); } },
+          royaleFirstTo: pc.royaleFirstTo, royaleMap: pc.royaleMap, royaleShrink: pc.royaleShrink }); } },
       { label: 'BACK', action: () => { menuPage = 'MAIN'; menuSel = 2; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); } },
     ];
   }
@@ -4598,6 +4689,31 @@ function drawMenuScreen(now){
     }
   }
 
+  function drawRoyaleMinimap(){
+    const a = arena();
+    const R = Math.min(canvas.width, canvas.height) * 0.11;
+    const mx = canvas.width - R - 18, my = R + 34;
+    const k = R / a.r;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.beginPath(); ctx.arc(mx,my,R,0,Math.PI*2);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(120,255,255,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+    // shrinking circle
+    ctx.beginPath(); ctx.arc(mx,my,circleR()*k,0,Math.PI*2);
+    ctx.strokeStyle = 'rgba(255,90,120,0.8)'; ctx.lineWidth = 1.5; ctx.stroke();
+    for (const p of players) {
+      if (!p.alive) continue;
+      ctx.fillStyle = p.id === 1 ? '#ffffff' : `rgba(${p.color.r},${p.color.g},${p.color.b},0.8)`;
+      ctx.beginPath();
+      ctx.arc(mx + (p.x-a.cx)*k, my + (p.y-a.cy)*k, p.id===1?3:1.6, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.font = `600 ${Math.floor(R*0.22)}px ui-monospace, monospace`;
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(royaleMap.name.toUpperCase(), mx, my + R + 4);
+  }
+
   function drawRoyaleHud(){
     if (gameMode !== 'ROYALE') return;
     const p1 = players[0];
@@ -4608,7 +4724,9 @@ function drawMenuScreen(now){
     const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
     ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.fillText(`ROYALE ${royaleMap.name}   ${aliveCount()}/${royaleTotal} ALIVE   KILLS ${p1.score | 0}   ROUND ${royaleRound} WINS ${royaleWins}/${royaleFirstTo}`, canvas.width / 2, 12);
+    const circlePct = Math.round(100 * circleR() / arena().r);
+    ctx.fillText(`ROYALE ${royaleMap.name}   ${aliveCount()}/${royaleTotal} ALIVE   CIRCLE ${circlePct}%   KILLS ${p1.score | 0}   ROUND ${royaleRound} WINS ${royaleWins}/${royaleFirstTo}`, canvas.width / 2, 12);
+    if ((royaleMap.worldScale || 1) > 1) drawRoyaleMinimap();
     if (royaleCountdown > 0) {
       const a = arena();
       ctx.textBaseline = 'middle';
@@ -4840,6 +4958,7 @@ function drawMenuScreen(now){
     
     // Update lobby overlay timer
     updateLobbyOverlay(dt);
+    updateRoyaleShrink(dt); // full circle slowly shrinks as players die
 
     const p1 = players[0];
 
@@ -4959,7 +5078,7 @@ function drawMenuScreen(now){
     prevP1GpFire = p1Input.gpFire;
 
     // Movement tuning
-    const SPEED = 420;
+    const SPEED = 420 * (gameMode === 'ROYALE' ? Math.pow(royaleMap.worldScale || 1, 0.35) : 1);
     const SNAPPY = 18.0;
 
     // --- Update each player ---
@@ -5004,7 +5123,7 @@ function drawMenuScreen(now){
           const wob = (gameMode === 'ROYALE' ? (diff === 'easy' ? 0.55 : diff === 'hard' ? 0.22 : 0.40) : wobAmp) * Math.sin(tSec * 0.7 + p.id * 1.7);
           aim = { x: Math.cos(baseAng + wob), y: Math.sin(baseAng + wob), active: true };
           p.cooldown = Math.max(0, (p.cooldown || 0) - dt);
-          if (p.cooldown <= 0 && bestD2 < (arena().r * 1.2) ** 2) {
+          if (p.cooldown <= 0 && bestD2 < Math.min(arena().r * 1.2, 1300) ** 2) {
             p.aimX = aim.x; p.aimY = aim.y;
             if (gameMode === 'ROYALE') {
               spawnLaserFor(p, 0.15, 0.45);
@@ -5046,7 +5165,7 @@ function drawMenuScreen(now){
         // the barrier remains cover; drifting to 0.40r would abandon it
         // and cluster everyone in the middle.
         const rr = (gameMode === 'ROYALE')
-          ? a.r * (0.70 + 0.07*Math.sin(p.driftT * 0.9 + p.id))
+          ? circleR() * (0.70 + 0.07*Math.sin(p.driftT * 0.9 + p.id))
           : a.r * (0.40 + 0.06*Math.sin(p.driftT * 0.9 + p.id));
         const tx = a.cx + Math.cos(ang) * rr;
         const ty = a.cy + Math.sin(ang) * rr;
@@ -5194,6 +5313,7 @@ function drawMenuScreen(now){
       if (barriers.length) {
         for (const B of barriers) {
           if (B.occupied === false) continue; // dead player's wall is gone
+          if (gameMode === 'ROYALE' && B.r > circleR()) continue;
           const t = segmentsIntersect(L.px, L.py, L.x, L.y, B.x0, B.y0, B.x1, B.y1);
           if (t !== null) {
             const hx = L.px + (L.x - L.px) * t;
@@ -5221,11 +5341,25 @@ function drawMenuScreen(now){
         }
       }
 
-      if (L.x <= minX) { L.x = minX + (minX - L.x); L.vx = Math.abs(L.vx) * 0.90; bounced = true; }
-      else if (L.x >= maxX) { L.x = maxX - (L.x - maxX); L.vx = -Math.abs(L.vx) * 0.90; bounced = true; }
-
-      if (L.y <= minY) { L.y = minY + (minY - L.y); L.vy = Math.abs(L.vy) * 0.90; bounced = true; }
-      else if (L.y >= maxY) { L.y = maxY - (L.y - maxY); L.vy = -Math.abs(L.vy) * 0.90; bounced = true; }
+      if (gameMode === 'ROYALE') {
+        // Ricochet off the (shrinking) full circle, not the screen edge —
+        // giant maps extend far beyond the screen.
+        const a = arena(), cr = circleR();
+        const dx = L.x - a.cx, dy = L.y - a.cy;
+        const d = Math.hypot(dx, dy);
+        if (d > cr && d > 1e-6) {
+          const nx = dx / d, ny = dy / d;
+          L.x = a.cx + nx * cr; L.y = a.cy + ny * cr;
+          const vn = L.vx*nx + L.vy*ny;
+          if (vn > 0) { L.vx = (L.vx - 2*vn*nx) * 0.90; L.vy = (L.vy - 2*vn*ny) * 0.90; }
+          bounced = true;
+        }
+      } else {
+        if (L.x <= minX) { L.x = minX + (minX - L.x); L.vx = Math.abs(L.vx) * 0.90; bounced = true; }
+        else if (L.x >= maxX) { L.x = maxX - (L.x - maxX); L.vx = -Math.abs(L.vx) * 0.90; bounced = true; }
+        if (L.y <= minY) { L.y = minY + (minY - L.y); L.vy = Math.abs(L.vy) * 0.90; bounced = true; }
+        else if (L.y >= maxY) { L.y = maxY - (L.y - maxY); L.vy = -Math.abs(L.vy) * 0.90; bounced = true; }
+      }
 
       if (bounced) {
         if ((L.bouncesLeft|0) > 0) {
@@ -5346,7 +5480,8 @@ function drawMenuScreen(now){
         }
       }
 
-      const out = (L.x < -200 || L.y < -200 || L.x > canvas.width + 200 || L.y > canvas.height + 200);
+      const _a = arena();
+      const out = Math.hypot(L.x - _a.cx, L.y - _a.cy) > _a.r + 400;
       if (L.life >= L.maxLife || out) lasers.splice(i, 1);
     }
 
@@ -5645,9 +5780,16 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
       ctx.fillRect(0,0,canvas.width, canvas.height);
 
       drawCrosshair();
+      ctx.save(); applyCamera();
       drawArenaRing();
       drawPlayerSlices();
       drawBarriers();
+      for (const p of players) drawPlayerTrail(p);
+      drawEnemies();
+      drawLasers();
+      drawSparks();
+      for (let i=0;i<players.length;i++) drawPlayerShip(players[i], i===0);
+      ctx.restore();
 
       if (settings.seedOverlay) {
         ctx.textAlign = 'left';
@@ -5657,12 +5799,6 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
         ctx.fillStyle = `rgba(255,255,255,0.55)`;
         ctx.fillText(`SEED: ${currentSeed}`, 14, 14);
       }
-
-      for (const p of players) drawPlayerTrail(p);
-      drawEnemies();
-      drawLasers();
-      drawSparks();
-      for (let i=0;i<players.length;i++) drawPlayerShip(players[i], i===0);
       drawTouchSticks();
       applyBrightnessPass();
 
@@ -5710,11 +5846,13 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
     }
 
     drawCrosshair();
+    ctx.save(); applyCamera();
     drawArenaRing();
     drawPlayerSlices();
     drawBarriers();
 
-    // Seed overlay (always available even when debug HUD hidden)
+    // Seed overlay (screen space: pop out of camera, then re-enter)
+    ctx.restore();
     if (settings.seedOverlay) {
       const age = performance.now() - seedT0;
       if (age < 6500) {
@@ -5727,6 +5865,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
         ctx.fillText(`SEED: ${currentSeed}`, 14, 14);
       }
     }
+    ctx.save(); applyCamera();
 
     for (const p of players) drawPlayerTrail(p);
     drawEnemies();
@@ -5738,6 +5877,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
     for (let i=0;i<players.length;i++) {
       drawPlayerShip(players[i], i===0);
     }
+    ctx.restore();
 
     drawTouchSticks();
     drawLobbyOverlay(); // NEW: Draw lobby overlay if visible
@@ -5890,7 +6030,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
           placement: royalePlacement,
           royale: gameMode === 'ROYALE' ? { total: royaleTotal, aiDiff: royaleAiDiff, wallsRemoved: barriers.filter(B=>B.occupied===false).length,
             map: royaleMap.name, worldScale: royaleMap.worldScale, firstTo: royaleFirstTo,
-            round: royaleRound, wins: royaleWins, countdown: royaleCountdown } : null
+            round: royaleRound, wins: royaleWins, countdown: royaleCountdown, circleR: circleR(), circleTargetR: circleTargetR(), tiniestR: tiniestR(), shrinkRate: royaleShrinkRate, cam: {x:cam.x,y:cam.y,zoom:cam.zoom} } : null
         };
       }
     },
