@@ -641,6 +641,8 @@ function installAudioUnlockHooks(logFn){
   let prevGpLeft = false;
   let prevGpRight = false;
   let prevGpBack = false;
+  let prevPadButtons = {}; // press-to-join edge detection
+  let prevJoinKeys = new Set();
 
   // Pause overlay
   let pauseSel = 0;
@@ -704,6 +706,20 @@ function installAudioUnlockHooks(logFn){
     players: 1,      // 1..8 (SNIP3 forces 1, VS requires >= 2, ROYALE forces 100)
     seed: '',        // '' = AUTO (normalized by normalizeSeed)
     coop: false,
+    // VS setup (Gary 2026-12-07: proper game setup)
+    vsHumans: 2,     // human slots wanted, 2..8
+    vsSlices: 4,     // total pie slices, 2..8
+    vsAiFill: true,  // AI fills slices beyond joined humans
+    vsFirstTo: 1,    // rounds: first to N round wins, 1..99, default 1
+    vsJoined: [true,false,false,false,false,false,false,false], // P1 always in
+    vsPads: [null,null,null,null,null,null,null,null], // pad index per slot
+    // Each slot assignable Human / AI (Easy/Normal/Hard) / Off.
+    vsSlots: [
+      {kind:'human',diff:'normal'},{kind:'human',diff:'normal'},
+      {kind:'ai',diff:'normal'},{kind:'ai',diff:'normal'},
+      {kind:'off',diff:'normal'},{kind:'off',diff:'normal'},
+      {kind:'off',diff:'normal'},{kind:'off',diff:'normal'},
+    ],
   };
   let activeConfig = null; // config the current run was built from (null in menu)
 
@@ -711,13 +727,33 @@ function installAudioUnlockHooks(logFn){
     const mode = (c && (c.mode === 'VS' || c.mode === 'ROYALE')) ? c.mode : 'SNIP3';
     let players = Math.max(1, Math.min(8, (c && c.players | 0) || 1));
     if (mode === 'SNIP3') players = 1;
-    if (mode === 'VS') players = Math.max(2, players);
     if (mode === 'ROYALE') players = ROYALE_PLAYERS; // you + 99
+    const vsHumans = Math.max(2, Math.min(8, (c && c.vsHumans | 0) || 2));
+    const vsSlices = Math.max(2, Math.min(8, (c && c.vsSlices | 0) || players || 2));
+    const vsAiFill = !(c && c.vsAiFill === false);
+    const vsFirstTo = Math.max(1, Math.min(99, (c && c.vsFirstTo | 0) || 1));
+    const vsJoined = Array.from({length:8},(_,i)=> i===0 || !!(c && c.vsJoined && c.vsJoined[i]));
+    const vsPads = Array.from({length:8},(_,i)=> (c && c.vsPads && c.vsPads[i] != null) ? c.vsPads[i] : null);
+    let vsSlots = Array.from({length:8},(_,i)=>{
+      const sl = c && c.vsSlots && c.vsSlots[i];
+      const kind = i===0 ? 'human' : (sl && ['human','ai','off'].includes(sl.kind) ? sl.kind : 'off');
+      const diff = (sl && ['easy','normal','hard'].includes(sl.diff)) ? sl.diff : 'normal';
+      return {kind, diff};
+    });
+    // Explicit players count (API/tests) with no slot intent: all human.
+    if (mode === 'VS' && c && c._playersExplicit) {
+      vsSlots = vsSlots.map((sl,i)=>({kind: i < players ? 'human' : 'off', diff: sl.diff}));
+    }
+    let activeSlots = vsSlots.filter(sl=>sl.kind!=='off');
+    if (mode === 'VS' && activeSlots.length < 2) { vsSlots[1] = {kind:'ai',diff:'normal'}; activeSlots = vsSlots.filter(sl=>sl.kind!=='off'); }
+    const joinedCount = activeSlots.filter(sl=>sl.kind==='human').length;
+    if (mode === 'VS') players = activeSlots.length;
     return {
       mode,
       players,
       seed: normalizeSeed(c && c.seed != null ? c.seed : ''),
       coop: !!(c && c.coop),
+      vsHumans, vsSlices: activeSlots.length, vsAiFill, vsFirstTo, vsJoined, vsPads, joinedCount, vsSlots, activeSlots,
     };
   }
 
@@ -726,6 +762,12 @@ function installAudioUnlockHooks(logFn){
   function setPendingPlayers(n) {
     const nn = Math.max(1, Math.min(8, (n | 0) || 1));
     pendingConfig.players = nn;
+    // Keep VS slots in sync with the legacy players slider.
+    pendingConfig.vsSlots.forEach((sl,i)=>{
+      if (i===0) sl.kind='human';
+      else if (i<nn && sl.kind==='off') { sl.kind='ai'; sl.diff='normal'; }
+      else if (i>=nn) sl.kind='off';
+    });
     syncPlayerCountSelect();
     return nn;
   }
@@ -767,7 +809,13 @@ function installAudioUnlockHooks(logFn){
   // The ONE way a game starts. Builds the world exactly once, from a config:
   // seed the RNG -> barriers -> players -> reset combat state -> flip to GAME.
   function startGame(config) {
-    const c = normalizeConfig(Object.assign({}, pendingConfig, config || {}));
+    const merged = Object.assign({}, pendingConfig, config || {});
+    if (config && config.players && !config.vsSlots) {
+      merged.vsSlices = config.players;
+      merged._playersExplicit = true;
+      merged.vsJoined = Array.from({length:8},(_,i)=> i < config.players);
+    }
+    const c = normalizeConfig(merged);
     activeConfig = c;
     stopMenuMusic();
     resetRoundState();
@@ -782,6 +830,7 @@ function installAudioUnlockHooks(logFn){
     resetP1Systems();     // lasers/sparks/charge/boost/cooldowns (+ SNIP3 enemies)
     if (c.mode === 'SNIP3') initSnip3Run(); // score/lives reset + level 1 enemies
     if (c.mode === 'ROYALE') initRoyaleRun(); // stagger AI first shots
+    if (c.mode === 'VS') initVsMatch(c); // scores/round/countdown/AI fill
     syncPlayerCountSelect();
     appMode = 'GAME';     // flip mode LAST, after the world exists
     menuPage = 'MAIN';
@@ -1586,12 +1635,22 @@ window.addEventListener('keyup', (e) => {
   // 12-mini-laser spray owns -1, so enemy ids map to -2, -3, ...).
   const enemies = [];
   const SNIP3_START_LIVES = 3;
+  // Speeds tuned 2026-12-07 (Gary: "tanks are impossible to hit"): at the
+  // old speeds a perpendicular BASIC at 400px needed 35px of lead — more
+  // than its whole diameter — so even half-lead aimed shots missed.
   const ENEMY_TYPES = {
-    BASIC:    { speed: 150, hp: 1, fireInterval: 2.4, score: 100, shots: 1, color: {r:255,g:90,b:90},   radius: 16 },
-    FAST:     { speed: 260, hp: 1, fireInterval: 1.7, score: 150, shots: 1, color: {r:255,g:165,b:80},  radius: 14 },
-    MULTI:    { speed: 120, hp: 1, fireInterval: 3.0, score: 200, shots: 3, color: {r:255,g:90,b:230},  radius: 17 },
-    ARMOURED: { speed: 90,  hp: 2, fireInterval: 2.8, score: 300, shots: 1, color: {r:200,g:210,b:220}, radius: 19 },
+    BASIC:    { speed: 115, hp: 1, fireInterval: 2.4, score: 100, shots: 1, color: {r:255,g:90,b:90},   radius: 16 },
+    FAST:     { speed: 190, hp: 1, fireInterval: 1.7, score: 150, shots: 1, color: {r:255,g:165,b:80},  radius: 14 },
+    MULTI:    { speed: 100, hp: 1, fireInterval: 3.0, score: 200, shots: 3, color: {r:255,g:90,b:230},  radius: 17 },
+    ARMOURED: { speed: 80,  hp: 2, fireInterval: 2.8, score: 300, shots: 1, color: {r:200,g:210,b:220}, radius: 19 },
   };
+  // Tank size/speed scale with the framebuffer: the canvas is
+  // innerSize x DPR x quality, so fixed-pixel tanks shrank to half size
+  // (and half the angular target) on Retina. 720p is the design size.
+  function enemyScale(){
+    return clamp(Math.min(canvas.width, canvas.height) / 720, 0.75, 2.5);
+  }
+  function enemyRadius(e){ return e.def.radius * enemyScale(); }
   const ENEMY_TYPE_KEYS = ['BASIC', 'FAST', 'MULTI', 'ARMOURED'];
 
   // Level table: 10 hand-defined levels, then endless scaling (level 11+
@@ -1843,7 +1902,7 @@ window.addEventListener('keyup', (e) => {
       // Steer toward the destination.
       const dx = e.targetX - e.x, dy = e.targetY - e.y;
       const n = norm(dx, dy);
-      const sp = e.def.speed;
+      const sp = e.def.speed * enemyScale();
       const k = Math.min(1, 6 * dt);
       e.vx += (n.x * sp - e.vx) * k;
       e.vy += (n.y * sp - e.vy) * k;
@@ -1855,14 +1914,14 @@ window.addEventListener('keyup', (e) => {
       const rr = Math.hypot(ox, oy);
       if (rr > a.r - 18) { e.x = a.cx + ox / rr * (a.r - 18); e.y = a.cy + oy / rr * (a.r - 18); }
 
-      collideCircleWithBarriers(e, e.def.radius);
+      collideCircleWithBarriers(e, enemyRadius(e));
 
       // Separation: enemies don't stack on each other.
       for (const o of enemies) {
         if (o === e || !o.alive) continue;
         const sx = e.x - o.x, sy = e.y - o.y;
         const d2 = sx * sx + sy * sy;
-        const min = e.def.radius + o.def.radius + 4;
+        const min = enemyRadius(e) + enemyRadius(o) + 4;
         if (d2 < min * min && d2 > 1e-6) {
           const d = Math.sqrt(d2);
           const push = (min - d) * 0.5;
@@ -1974,7 +2033,7 @@ window.addEventListener('keyup', (e) => {
   function drawPlayerSlices(){
     const a = arena();
     // ROYALE: only living slices draw — the pie closes over the fallen.
-    const list = (gameMode === 'ROYALE') ? players.filter(p => p.alive) : players;
+    const list = (gameMode === 'ROYALE' || gameMode === 'VS') ? players.filter(p => p.alive) : players;
 
     // soft fill wedges (subtle)
     for (const p of list){
@@ -2018,7 +2077,7 @@ window.addEventListener('keyup', (e) => {
   function drawBarriers(){
     if (!barriers.length) return;
     for (const B of barriers){
-      if (gameMode === 'ROYALE' && B.occupied === false) continue; // empty slice
+      if ((gameMode === 'ROYALE' || gameMode === 'VS') && B.occupied === false) continue; // empty slice
       const c = B.color || colorForIndex(B.slice);
       neonLine(B.x0,B.y0,B.x1,B.y1, 2.0, 10.0, 0.65, 0.12, c);
     }
@@ -2691,10 +2750,12 @@ function startMenuMusic(){
           endVsRound((w == null || w < 0) ? 0 : w);
         }
       } else if (alive.length <= 1) {
-        // winnerId is a 0-based index (the victory screen shows
-        // PLAYER ${winnerId+1}); p.id is 1-based, byId is already 0-based.
         const w = alive.length ? alive[0].id - 1 : byId;
-        endVsRound((w == null || w < 0) ? 0 : w);
+        finishVsRound((w == null || w < 0) ? 0 : w);
+      } else {
+        // Elimination re-slices the pie among the living (same closing
+        // pie as ROYALE, immediate at VS scale).
+        resliceRoyale(alive.length);
       }
     }
   }
@@ -3269,6 +3330,84 @@ function startMenuMusic(){
   }
 
   // ---------------------------
+  // VS match: setup -> countdown -> rounds (first to N) -> rematch/menu
+  // ---------------------------
+  let vsScores = [];
+  let vsRound = 1;
+  let vsFirstTo = 1;
+  let vsCountdown = 0;      // seconds left before fighting
+  let vsRoundEndT = 0;      // banner time between rounds
+  let vsRoundWinner = -1;
+  let vsMatchWinner = -1;
+
+  function initVsMatch(c){
+    vsFirstTo = c.vsFirstTo;
+    vsScores = players.map(()=>0);
+    vsRound = 1;
+    vsMatchWinner = -1;
+    vsRoundWinner = -1;
+    vsRoundEndT = 0;
+    vsCountdown = 3.0;
+    players.forEach((pl,i)=>{
+      const sl = c.activeSlots[i] || {kind:'ai',diff:'normal'};
+      pl.isAI = sl.kind === 'ai';
+      pl.aiDiff = sl.diff;
+      pl.padIndex = (c.vsPads[i] != null) ? c.vsPads[i] : Math.max(0, i-1);
+      pl.cooldown = 1.2 + i * 0.4;
+      pl.score = 0;
+    });
+    log('INFO', `VS match: ${c.activeSlots.map(sl=>sl.kind==='ai'?'AI-'+sl.diff:sl.kind).join(', ')}, ${players.length} slices, first to ${vsFirstTo}`);
+  }
+
+  function startNextVsRound(){
+    vsRound++;
+    vsRoundWinner = -1;
+    vsRoundEndT = 0;
+    playerCount = activeConfig.players;
+    initBarriers();
+    const scores = vsScores.slice();
+    initPlayers();
+    players.forEach((pl,i)=>{
+      const sl = activeConfig.activeSlots[i] || {kind:'ai',diff:'normal'};
+      pl.isAI = sl.kind === 'ai';
+      pl.aiDiff = sl.diff;
+      pl.padIndex = (activeConfig.vsPads[i] != null) ? activeConfig.vsPads[i] : Math.max(0, i-1);
+      pl.cooldown = 1.2 + i * 0.4;
+      pl.score = scores[i] || 0;
+    });
+    lasers.length = 0;
+    vsCountdown = 3.0;
+    log('INFO', `VS round ${vsRound} (scores ${vsScores.join('-')})`);
+  }
+
+  // Called by eliminatePlayer when a VS round is decided.
+  function finishVsRound(w){
+    vsRoundWinner = w;
+    if (w >= 0) vsScores[w] = (vsScores[w] || 0) + 1;
+    if (players[w]) players[w].score = vsScores[w];
+    log('INFO', `VS round ${vsRound} to P${w+1} (scores ${vsScores.join('-')}, first to ${vsFirstTo})`);
+    if (w >= 0 && vsScores[w] >= vsFirstTo) {
+      vsMatchWinner = w;
+      endVsRound(w); // VICTORY screen = match result; R = rematch
+    } else {
+      vsRoundEndT = 2.2; // banner, then next round + countdown
+    }
+  }
+
+  function updateVs(dt){
+    if (gameMode !== 'VS') return;
+    if (vsRoundEndT > 0) {
+      vsRoundEndT -= dt;
+      if (vsRoundEndT <= 0) startNextVsRound();
+    }
+  }
+
+  function rematchVs(){
+    if (!activeConfig || activeConfig.mode !== 'VS') return;
+    startGame(Object.assign({}, activeConfig, { seed: '' }));
+  }
+
+  // ---------------------------
   // ROYALE: you + 99, one slice + barrier each, pie closes in
   // ---------------------------
   // Fresh royale: stagger the AI's first shots deterministically so the
@@ -3371,7 +3510,8 @@ function startMenuMusic(){
 
     return {
       move: { x: moveN.x, y: moveN.y, mag: clamp(moveN.l,0,1) },
-      aim:  { x: aimN.x,  y: aimN.y,  active: aimN.l > 0.15 }
+      aim:  { x: aimN.x,  y: aimN.y,  active: aimN.l > 0.15 },
+      fire: !!(gp.buttons && gp.buttons[7] && gp.buttons[7].pressed),
     };
   }
 
@@ -3589,11 +3729,59 @@ function startMenuMusic(){
   
   function menuItemsVSPre(){
     return [
-      { label: 'LOCAL VS', action: () => { startGame({ mode: 'VS' }); log('INFO','Mode: VS (Local)'); } },
+      { label: 'LOCAL VS SETUP', action: () => { menuPage = 'VS_SETUP'; menuSel = 0; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); log('INFO','VS: Setup opened'); } },
       { label: 'ONLINE VS (SOON)', action: () => { playMenuSwitchSfx(); log('INFO','Online VS: Coming soon'); } },
       { label: 'CUSTOM (SEED/CONFIG)', action: () => { menuPage = 'VS_CUSTOM'; menuSel = 0; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); } },
       { label: 'BACK', action: () => { menuPage = 'MAIN'; menuSel = 0; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); } },
     ];
+  }
+
+  function vsSlotLabel(i){
+    const sl = pendingConfig.vsSlots[i];
+    const pads = getConnectedGamepads();
+    if (i === 0) return 'P1: HUMAN (KEYBOARD/MOUSE)';
+    if (sl.kind === 'human') {
+      const pad = pendingConfig.vsPads[i];
+      const conn = pad != null && pads.some(g=>g.index===pad);
+      return `P${i+1}: HUMAN ${pad != null ? `(PAD ${pad+1}${conn?'':' ?'})` : '(PRESS PAD TO JOIN)'}`;
+    }
+    if (sl.kind === 'ai') return `P${i+1}: AI ${sl.diff.toUpperCase()}`;
+    return `P${i+1}: OFF`;
+  }
+  function cycleVsSlot(i, dir){
+    if (i === 0) return;
+    const order = ['off','human','ai'];
+    const sl = pendingConfig.vsSlots[i];
+    sl.kind = order[(order.indexOf(sl.kind) + dir + 3) % 3];
+    if (sl.kind !== 'human') pendingConfig.vsPads[i] = null;
+    pendingConfig.vsJoined[i] = sl.kind === 'human';
+  }
+  function cycleVsDiff(i, dir){
+    const sl = pendingConfig.vsSlots[i];
+    if (sl.kind !== 'ai') { cycleVsSlot(i, dir); return; }
+    const order = ['easy','normal','hard'];
+    sl.diff = order[(order.indexOf(sl.diff) + dir + 3) % 3];
+  }
+  function menuItemsVSSetup(){
+    const items = [];
+    for (let i = 0; i < 8; i++) {
+      items.push({ kind:'slider', key:'slot'+i, labelFn: () => vsSlotLabel(i),
+        onLeft: () => cycleVsSlot(i,-1), onRight: () => cycleVsSlot(i,1),
+        action: () => cycleVsDiff(i,1) }); // ENTER cycles AI difficulty
+    }
+    items.push({ kind:'slider', key:'rounds',
+      labelFn: () => `ROUNDS: FIRST TO ${pendingConfig.vsFirstTo}`,
+      onLeft: () => { pendingConfig.vsFirstTo = Math.max(1, pendingConfig.vsFirstTo - 1); },
+      onRight: () => { pendingConfig.vsFirstTo = Math.min(99, pendingConfig.vsFirstTo + 1); },
+      action: () => { pendingConfig.vsFirstTo = pendingConfig.vsFirstTo >= 99 ? 1 : Math.min(99, pendingConfig.vsFirstTo + 5); } });
+    items.push({ labelFn: () => {
+        const active = pendingConfig.vsSlots.filter(sl=>sl.kind!=='off').length;
+        const pads = getConnectedGamepads().length;
+        return `START MATCH (${active} SLICES, ${pads} PAD${pads===1?'':'S'} CONNECTED)`;
+      },
+      action: () => { startGame({ mode:'VS', vsSlots: pendingConfig.vsSlots, vsFirstTo: pendingConfig.vsFirstTo, vsPads: pendingConfig.vsPads }); } });
+    items.push({ label: 'BACK', action: () => { menuPage = 'VS_PRE'; menuSel = 0; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); } });
+    return items;
   }
 
   function menuItemsVSCustom(){
@@ -3731,6 +3919,7 @@ function menuItemsSettings(){
     if (menuPage === 'SETTINGS') return menuItemsSettings();
     if (menuPage === 'CREDITS') return menuItemsCredits();
     if (menuPage === 'VS_PRE') return menuItemsVSPre();
+    if (menuPage === 'VS_SETUP') return menuItemsVSSetup();
     if (menuPage === 'VS_CUSTOM') return menuItemsVSCustom();
     return menuItemsMain();
   }
@@ -3755,6 +3944,11 @@ function menuItemsSettings(){
       bandBottom = canvas.height - fs*0.65;
     }
 
+    if (page === 'VS_SETUP') {
+      stepY = fs*0.34;
+      bandTop = a.cy*0.86;
+      bandBottom = canvas.height - fs*0.45;
+    }
     if (page === 'PAUSE') {
       stepY = fs*0.50;
       bandTop = a.cy*0.52;
@@ -4135,7 +4329,7 @@ function drawMenuScreen(now){
       const isSel = i === menuSel;
       const glow = isSel ? 0.85 + 0.15*Math.sin(t*6.0) : 0.55;
       ctx.globalCompositeOperation = 'lighter';
-      ctx.font = `${isSel ? 800 : 650} ${Math.floor(fs*0.42)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+      ctx.font = `${isSel ? 800 : 650} ${Math.floor(fs*(menuPage==='VS_SETUP'?0.30:0.42))}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
       ctx.fillStyle = `rgba(120,255,255,${glow})`;
       {
         // Dynamic selector arrow: size + x offset based on the current label width (works for any menu).
@@ -4211,7 +4405,7 @@ function drawMenuScreen(now){
     ctx.textBaseline = 'bottom';
     ctx.font = `500 ${Math.floor(fs*0.24)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.fillText('ENTER/A: select • ↑/↓: navigate • ESC/B: back', a.cx, canvas.height - fs*0.25);
+    ctx.fillText(menuPage==='VS_SETUP' ? '←/→: Human/AI/Off • ENTER: AI difficulty • press pad button to join • 2-8: join' : 'ENTER/A: select • ↑/↓: navigate • ESC/B: back', a.cx, canvas.height - fs*0.25);
 
     applyBrightnessPass();
   }
@@ -4241,7 +4435,7 @@ function drawMenuScreen(now){
 
     const winLabel = isRoyale
       ? (royalePlacement === 1 ? 'YOU WIN' : `#${royalePlacement || ROYALE_PLAYERS} OF ${ROYALE_PLAYERS}`)
-      : (winnerId >= 0) ? `PLAYER ${winnerId+1} WINS` : 'WINNER';
+      : (winnerId >= 0) ? `PLAYER ${winnerId+1} WINS THE MATCH` : 'WINNER';
     const c = isRoyale
       ? (players[0] ? players[0].color : colorForIndex(0))
       : colorForIndex((winnerId>=0)?winnerId:0);
@@ -4254,12 +4448,12 @@ function drawMenuScreen(now){
     ctx.fillStyle = 'rgba(255,255,255,0.30)';
     ctx.fillText(isRoyale
       ? `Kills ${players[0] ? (players[0].score | 0) : 0} — last alive wins.`
-      : 'Last alive wins.', a.cx, a.cy*0.65);
+      : `Rounds ${vsScores.join(' - ')}  (first to ${vsFirstTo})`, a.cx, a.cy*0.65);
 
     ctx.textBaseline = 'bottom';
     ctx.font = `600 ${Math.floor(fs*0.24)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.fillText('PRESS ANYTHING TO RETURN', a.cx, canvas.height - fs*0.25);
+    ctx.fillText(gameMode==='VS' ? 'R: REMATCH  •  PRESS ANYTHING ELSE: MENU' : 'PRESS ANYTHING TO RETURN', a.cx, canvas.height - fs*0.25);
 
     applyBrightnessPass();
   }
@@ -4317,16 +4511,16 @@ function drawMenuScreen(now){
     const ang = Math.atan2(e.aimY, e.aimX);
     const fx = Math.cos(ang), fy = Math.sin(ang);
     // Barrel
-    neonLine(e.x, e.y, e.x + fx * 26, e.y + fy * 26, 2.0, 8.0, 0.80, 0.15, c);
+    neonLine(e.x, e.y, e.x + fx * 26 * enemyScale(), e.y + fy * 26 * enemyScale(), 2.0, 8.0, 0.80, 0.15, c);
     // Body: outer ring + inner core (same neon idiom as the player ship).
     ctx.globalCompositeOperation = 'lighter';
     ctx.beginPath();
-    ctx.arc(e.x, e.y, e.def.radius, 0, Math.PI * 2);
+    ctx.arc(e.x, e.y, enemyRadius(e), 0, Math.PI * 2);
     ctx.strokeStyle = `rgba(${c.r},${c.g},${c.b},0.65)`;
     ctx.lineWidth = 2.2;
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(e.x, e.y, e.def.radius * 0.55, 0, Math.PI * 2);
+    ctx.arc(e.x, e.y, enemyRadius(e) * 0.55, 0, Math.PI * 2);
     ctx.strokeStyle = `rgba(${c.r},${c.g},${c.b},0.30)`;
     ctx.lineWidth = 6;
     ctx.stroke();
@@ -4334,7 +4528,7 @@ function drawMenuScreen(now){
     // player can tell at a glance that one hit won't kill them.
     if (e.type === 'ARMOURED' && e.hp > 1) {
       ctx.beginPath();
-      ctx.arc(e.x, e.y, e.def.radius + 5, 0, Math.PI * 2);
+      ctx.arc(e.x, e.y, enemyRadius(e) + 5, 0, Math.PI * 2);
       ctx.strokeStyle = `rgba(${c.r},${c.g},${c.b},0.35)`;
       ctx.lineWidth = 1.6;
       ctx.stroke();
@@ -4358,6 +4552,32 @@ function drawMenuScreen(now){
     ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
     ctx.fillText(`ROYALE   ${aliveCount()} ALIVE   KILLS ${p1.score | 0}`, canvas.width / 2, 12);
+  }
+
+
+  function drawVsHud(){
+    if (gameMode !== 'VS') return;
+    const a = arena();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
+    ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    const scores = players.map((pl,i)=>`P${i+1}${pl.isAI?'·AI':''} ${vsScores[i]|0}`).join('  ');
+    ctx.fillText(`ROUND ${vsRound}  FIRST TO ${vsFirstTo}   ${scores}`, canvas.width/2, 12);
+    ctx.textBaseline = 'middle';
+    if (vsCountdown > 0) {
+      ctx.font = `800 ${Math.floor(px*4)}px system-ui, sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillText(String(Math.ceil(vsCountdown)), a.cx, a.cy);
+      ctx.font = `700 ${Math.floor(px*1.4)}px system-ui, sans-serif`;
+      ctx.fillText(`ROUND ${vsRound}`, a.cx, a.cy - px*3);
+    } else if (vsRoundEndT > 0 && vsRoundWinner >= 0) {
+      ctx.font = `800 ${Math.floor(px*2.2)}px system-ui, sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillText(`P${vsRoundWinner+1} TAKES ROUND ${vsRound}`, a.cx, a.cy);
+    }
   }
 
   function drawSnip3Hud(){
@@ -4395,10 +4615,12 @@ function drawMenuScreen(now){
   // Pause overlay (ESC during gameplay)
   // ---------------------------
   function pauseItems(){
-    return [
+    const items = [
       { label: 'RESUME', action: ()=> { appMode = 'GAME'; pauseEnterT0 = 0; keys.delete('Escape'); } },
-      { label: 'MAIN MENU', action: ()=> { goMenu(); } },
     ];
+    if (gameMode === 'VS') items.push({ label: 'REMATCH', action: ()=> { rematchVs(); } });
+    items.push({ label: 'QUIT TO MENU', action: ()=> { goMenu(); } });
+    return items;
   }
 
   function drawPauseOverlay(now){
@@ -4539,6 +4761,12 @@ function drawMenuScreen(now){
 
   function step(dt){
     tSec += dt;
+    // VS countdown / between-rounds banner: world frozen, no firing.
+    if (gameMode === 'VS' && (vsCountdown > 0 || vsRoundEndT > 0)) {
+      if (vsCountdown > 0) vsCountdown = Math.max(0, vsCountdown - dt);
+      else updateVs(dt);
+      return;
+    }
     
     // Update lobby overlay timer
     updateLobbyOverlay(dt);
@@ -4672,7 +4900,7 @@ function drawMenuScreen(now){
       // waits for the respawn / game-over timer (VS dead players keep the
       // old drift behaviour — untouched). Dead ROYALE players are out:
       // their slice goes dark and the pie closes over it.
-      if ((gameMode === 'SNIP3' || gameMode === 'ROYALE') && !p.alive) continue;
+      if ((gameMode === 'SNIP3' || gameMode === 'ROYALE' || gameMode === 'VS') && !p.alive) continue;
 
       // Inputs
       let move = {x:0,y:0,mag:0};
@@ -4683,7 +4911,7 @@ function drawMenuScreen(now){
         move = p1Input.move;
         aim = p1Input.aim;
         hasControl = true;
-      } else if (gameMode === 'ROYALE') {
+      } else if (gameMode === 'ROYALE' || (gameMode === 'VS' && p.isAI)) {
         // AI opponent: patrol its own slice (the drift below moves it),
         // aim at the nearest living rival with a wobble, and fire on a
         // staggered cooldown. Same laser, same ricochet, same self-hit
@@ -4696,27 +4924,41 @@ function drawMenuScreen(now){
           if (d2 < bestD2) { bestD2 = d2; target = q; }
         }
         if (target) {
-          const baseAng = Math.atan2(target.y - p.y, target.x - p.x);
-          const wob = 0.40 * Math.sin(tSec * 0.7 + p.id * 1.7);
+          // Difficulty: aim error (wobble), reaction/fire cadence.
+          const diff = (gameMode === 'VS') ? (p.aiDiff || 'normal') : 'normal';
+          const wobAmp = diff === 'easy' ? 0.55 : diff === 'hard' ? 0.14 : 0.32;
+          const lead = diff === 'hard' ? 0.25 : diff === 'normal' ? 0.10 : 0;
+          const tx2 = target.x + (target.vx || 0) * lead;
+          const ty2 = target.y + (target.vy || 0) * lead;
+          const baseAng = Math.atan2(ty2 - p.y, tx2 - p.x);
+          const wob = (gameMode === 'ROYALE' ? 0.40 : wobAmp) * Math.sin(tSec * 0.7 + p.id * 1.7);
           aim = { x: Math.cos(baseAng + wob), y: Math.sin(baseAng + wob), active: true };
           p.cooldown = Math.max(0, (p.cooldown || 0) - dt);
           if (p.cooldown <= 0 && bestD2 < (arena().r * 1.2) ** 2) {
             p.aimX = aim.x; p.aimY = aim.y;
-            // Shorter-ranged AI shots: full-range lasers from 99 guns
-            // cross the whole pie and thin the field in seconds.
-            spawnLaserFor(p, 0.15, 0.45);
-            // Slow cadence: a royale should breathe, not volley.
-            p.cooldown = 16.0 + ((p.id * 0.53) % 10.0);
+            if (gameMode === 'ROYALE') {
+              spawnLaserFor(p, 0.15, 0.45);
+              p.cooldown = 16.0 + ((p.id * 0.53) % 10.0);
+            } else {
+              spawnLaserFor(p, 0.15);
+              p.cooldown = diff === 'easy' ? 3.2 : diff === 'hard' ? 1.4 : 2.2;
+            }
           }
         }
         // move stays zero here: the no-control drift below patrols the slice.
       } else {
-        // Players 2-4: prefer gamepads 1-3 (indices 1..3)
-        const gp = sampleGamepadForPlayer(i, i-1); // P1 is keyboard/mouse; P2.. map to pads 0.. (no double-control)
+        // Human P2+: assigned gamepad (press-to-join), else pad i-1.
+        const gp = sampleGamepadForPlayer(i, (p.padIndex != null ? p.padIndex : i-1));
         if (gp) {
           move = gp.move;
           aim = gp.aim;
           hasControl = true;
+          p.cooldown = Math.max(0, (p.cooldown || 0) - dt);
+          if (gp.fire && p.cooldown <= 0 && gameMode === 'VS') {
+            p.aimX = aim.x; p.aimY = aim.y;
+            spawnLaserFor(p, 0.15);
+            p.cooldown = 0.35;
+          }
         }
       }
 
@@ -4937,7 +5179,15 @@ function drawMenuScreen(now){
       if (L.safeTime !== undefined) L.safeTime = Math.max(0, L.safeTime - dt);
       // Player hits
       const PLAYER_HIT_R = 18 * shipScale();
-      if (!L.noSelfHit && ((L.safeTime ?? 0) <= 0)) {
+      const safeExpired = ((L.safeTime ?? 0) <= 0);
+      // safeTime is owner protection, not target immunity: it used to gate
+      // ALL hit checks, so a fresh player laser passed straight through
+      // any tank within ~220px (0.12s x 1585px/s) — close tanks could not
+      // be hit at all. SNIP3 player lasers now hit enemies immediately;
+      // self-hit still needs a bounce + safe expiry, enemy lasers keep
+      // their safe window vs the player, VS/Royale are unchanged.
+      const snip3PlayerLaser = (gameMode === 'SNIP3' && ((L.ownerId ?? -999) === 0));
+      if (!L.noSelfHit && (safeExpired || snip3PlayerLaser)) {
         if (gameMode === 'VS' || gameMode === 'ROYALE') {
           let removed = false;
           for (const p of players) {
@@ -4964,7 +5214,7 @@ function drawMenuScreen(now){
           // kills you after at least one bounce. Enemy lasers use a
           // negative ownerId (-2, -3, ...); player lasers are ownerId 0.
           const isEnemyLaser = ((L.ownerId ?? 0) < -1);
-          if (isEnemyLaser) {
+          if (isEnemyLaser && safeExpired) {
             // Enemy laser vs the player.
             if (players[0].alive) {
               const tHit = intersectSegmentCircle(L.px, L.py, L.x, L.y, players[0].x, players[0].y, PLAYER_HIT_R);
@@ -4983,7 +5233,7 @@ function drawMenuScreen(now){
             for (const e of enemies) {
               if (!e.alive) continue;
               if (e.id === enemyIdFromOwner(L.ownerId) && ((L.bouncesLeft|0) >= 2)) continue;
-              const tHit = intersectSegmentCircle(L.px, L.py, L.x, L.y, e.x, e.y, e.def.radius);
+              const tHit = intersectSegmentCircle(L.px, L.py, L.x, L.y, e.x, e.y, enemyRadius(e) + LASER_RADIUS * enemyScale());
               if (tHit !== null) {
                 const hx = L.px + (L.x - L.px) * tHit;
                 const hy = L.py + (L.y - L.py) * tHit;
@@ -4994,12 +5244,12 @@ function drawMenuScreen(now){
               }
             }
             if (removed) continue;
-          } else {
+          } else if (!isEnemyLaser) {
             // Player laser vs enemies.
             let removed = false;
             for (const e of enemies) {
               if (!e.alive) continue;
-              const tHit = intersectSegmentCircle(L.px, L.py, L.x, L.y, e.x, e.y, e.def.radius);
+              const tHit = intersectSegmentCircle(L.px, L.py, L.x, L.y, e.x, e.y, enemyRadius(e) + LASER_RADIUS * enemyScale());
               if (tHit !== null) {
                 const hx = L.px + (L.x - L.px) * tHit;
                 const hy = L.py + (L.y - L.py) * tHit;
@@ -5013,7 +5263,7 @@ function drawMenuScreen(now){
             // Self-hit: your own ricochet kills you (Wii Tanks). Only after
             // at least one bounce (bouncesLeft drops below its start of 2) —
             // the fresh shot leaving your barrel can't kill you.
-            if (players[0].alive && ((L.bouncesLeft|0) < 2)) {
+            if (players[0].alive && safeExpired && ((L.bouncesLeft|0) < 2)) {
               const tHit = intersectSegmentCircle(L.px, L.py, L.x, L.y, players[0].x, players[0].y, PLAYER_HIT_R);
               if (tHit !== null) {
                 const hx = L.px + (L.x - L.px) * tHit;
@@ -5115,9 +5365,41 @@ function drawMenuScreen(now){
 
       const items = menuItems();
 
+      // VS setup press-to-join: any pad button joins the next non-human
+      // slot with that pad assigned; keys 2-8 toggle a human slot.
+      if (menuPage === 'VS_SETUP' && !gcLocked) {
+        for (const g of pads) {
+          const pressed = !!(g.pad.buttons && g.pad.buttons.some(b=>b&&b.pressed));
+          if (pressed && !prevPadButtons[g.index]) {
+            if (!pendingConfig.vsPads.includes(g.index)) {
+              let slot = pendingConfig.vsSlots.findIndex((sl,i)=>i>0 && sl.kind==='off');
+              if (slot < 0) slot = pendingConfig.vsSlots.findIndex((sl,i)=>i>0 && sl.kind!=='human');
+              if (slot > 0) {
+                pendingConfig.vsSlots[slot].kind = 'human';
+                pendingConfig.vsPads[slot] = g.index;
+                pendingConfig.vsJoined[slot] = true;
+                playMenuSelectSfx();
+                log('INFO', `VS setup: P${slot+1} joined on pad ${g.index+1}`);
+              }
+            }
+          }
+          prevPadButtons[g.index] = pressed;
+        }
+        for (let n = 2; n <= 8; n++) {
+          const k = 'Digit' + n;
+          if (keys.has(k) && !prevJoinKeys.has(k)) {
+            const sl = pendingConfig.vsSlots[n-1];
+            sl.kind = sl.kind === 'human' ? 'off' : 'human';
+            pendingConfig.vsJoined[n-1] = sl.kind === 'human';
+            if (sl.kind !== 'human') pendingConfig.vsPads[n-1] = null;
+          }
+          if (keys.has(k)) prevJoinKeys.add(k); else prevJoinKeys.delete(k);
+        }
+      }
+
       // Left/Right adjustments (Settings sliders)
       const cur = items[menuSel];
-      if (menuPage === 'SETTINGS') {
+      if (menuPage === 'SETTINGS' || menuPage === 'VS_SETUP') {
         if ((left || gpLeft) && !(prevMenuLeft || prevGpLeft)) { if (cur && cur.onLeft) { cur.onLeft(); playMenuSwitchSfx(); } }
         if ((right || gpRight) && !(prevMenuRight || prevGpRight)) { if (cur && cur.onRight) { cur.onRight(); playMenuSwitchSfx(); } }
       }
@@ -5224,9 +5506,9 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
       const gpAny = pads.some(p => p.pad.buttons && p.pad.buttons.some(b => b && b.pressed));
       const keyAny = keys.size > 0;
       const mouseAny = mouseDown;
-      if (victoryTimer > 0.25 && (gpAny || keyAny || mouseAny)) {
-        // One exit path: goMenu() tears the run down (the old inline
-        // transition skipped teardown and hardcoded menuSel = 0).
+      if (victoryTimer > 0.25 && gameMode === 'VS' && keys.has('KeyR')) {
+        rematchVs();
+      } else if (victoryTimer > 0.25 && (gpAny || keyAny || mouseAny)) {
         goMenu();
         playMenuSwitchSfx();
         startMenuMusic();
@@ -5390,6 +5672,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
     drawLobbyOverlay(); // NEW: Draw lobby overlay if visible
     drawSnip3Hud(); // SCORE / LEVEL / LIVES + level banners (SNIP3 only)
     drawRoyaleHud(); // ALIVE / KILLS (ROYALE only)
+    drawVsHud(); // scores/round/countdown (VS only)
 
     applyBrightnessPass();
 
@@ -5424,7 +5707,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
     // Menu navigation
     menu: {
       goto(page) {
-        if (!['MAIN', 'SETTINGS', 'CREDITS', 'VS_PRE', 'VS_CUSTOM'].includes(page)) {
+        if (!['MAIN', 'SETTINGS', 'CREDITS', 'VS_PRE', 'VS_CUSTOM', 'VS_SETUP'].includes(page)) {
           throw new Error(`Invalid page: ${page}`);
         }
         menuPage = page;

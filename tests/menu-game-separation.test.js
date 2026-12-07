@@ -354,7 +354,10 @@ NEO.menu.goto('MAIN');
 NEO.menu.select(1); // VS MODE -> VS_PRE
 NEO.menu.activate();
 check('VS_PRE page opens', ev('menuPage') === 'VS_PRE', 'menuPage=' + ev('menuPage'));
-NEO.menu.select(0); // LOCAL VS
+NEO.menu.select(0); // LOCAL VS SETUP
+NEO.menu.activate();
+check('VS setup page opens', ev('menuPage') === 'VS_SETUP', 'menuPage=' + ev('menuPage'));
+NEO.menu.select(9); // START MATCH
 NEO.menu.activate();
 check('LOCAL VS enters GAME', ev('appMode') === 'GAME', 'appMode=' + ev('appMode'));
 check('gameMode is VS', ev('gameMode') === 'VS', 'gameMode=' + ev('gameMode'));
@@ -374,7 +377,8 @@ NEO.game.quit();
 check('quit back to MENU', ev('appMode') === 'MENU');
 NEO.menu.goto('MAIN');
 NEO.menu.select(1); NEO.menu.activate(); // VS_PRE
-NEO.menu.select(0); NEO.menu.activate(); // LOCAL VS again, same pending selection
+NEO.menu.select(0); NEO.menu.activate(); // VS_SETUP
+NEO.menu.select(9); NEO.menu.activate(); // START MATCH, same pending selection
 check('second run enters GAME', ev('appMode') === 'GAME');
 check('same player spawns for same seed', ev('JSON.stringify(players.map(p => [p.x.toFixed(3), p.y.toFixed(3)]))') === firstRunPlayers);
 check('same barriers for same seed', ev('JSON.stringify(barriers.map(b => [b.x0.toFixed(3), b.y0.toFixed(3), b.x1.toFixed(3), b.y1.toFixed(3)]))') === firstRunBarriers);
@@ -397,6 +401,7 @@ check('new seed saved to settings', ev('settings.seedStr') === 'OTHER-9',
 NEO.menu.goto('MAIN');
 NEO.menu.select(1); NEO.menu.activate();
 NEO.menu.select(0); NEO.menu.activate();
+NEO.menu.select(9); NEO.menu.activate();
 check('2 players for new selection', ev('players.length') === 2, 'players=' + ev('players.length'));
 check('new seed applied', ev('currentSeed') === 'OTHER-9', 'currentSeed=' + ev('currentSeed'));
 check('world differs from previous seed', ev('JSON.stringify(players.map(p => [p.x.toFixed(3), p.y.toFixed(3)]))') !== firstRunPlayers);
@@ -409,8 +414,8 @@ const livePlayers = ev('JSON.stringify(players.map(p => [p.x.toFixed(3), p.y.toF
 NEO.game.pause();
 check('paused', ev('appMode') === 'PAUSE');
 // Pause menu -> MAIN MENU (goMenu path)
-ev('pauseSel = 1; pauseItems()[1].action();');
-check('pause MAIN MENU returns to MENU', ev('appMode') === 'MENU', 'appMode=' + ev('appMode'));
+ev('pauseSel = pauseItems().length-1; pauseItems()[pauseItems().length-1].action();');
+check('pause QUIT TO MENU returns to MENU', ev('appMode') === 'MENU', 'appMode=' + ev('appMode'));
 check('world torn down on menu return', ev('players.length') === 0, 'players=' + ev('players.length'));
 
 // ---------------------------------------------------------------------------

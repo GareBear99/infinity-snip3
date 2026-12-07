@@ -263,6 +263,7 @@ function startSnip3(seed) {
 function startVs(seed) {
   if (ev('appMode') !== 'MENU') NEO.game.quit();
   NEO.game.start('VS', { players: 2, seed: seed || 'VS-TEST' });
+  ev('vsCountdown = 0;'); // skip countdown in combat-rule checks
 }
 // Freeze every enemy in place and stop it firing (deterministic combat tests).
 function freezeEnemies() {
@@ -306,15 +307,15 @@ check('watchdog validation passes in game', NEO.watchdog.getStatus().validation.
 // ---------------------------------------------------------------------------
 section('2. Enemy types are distinct');
 check('BASIC is slowest-firing mid-speed, 1 HP, 100 pts',
-  ev('ENEMY_TYPES.BASIC.speed') === 150 && ev('ENEMY_TYPES.BASIC.hp') === 1 &&
+  ev('ENEMY_TYPES.BASIC.speed') === 115 && ev('ENEMY_TYPES.BASIC.hp') === 1 &&
   ev('ENEMY_TYPES.BASIC.fireInterval') === 2.4 && ev('ENEMY_TYPES.BASIC.score') === 100);
 check('FAST is faster with a shorter interval, 150 pts',
-  ev('ENEMY_TYPES.FAST.speed') === 260 && ev('ENEMY_TYPES.FAST.fireInterval') === 1.7 &&
+  ev('ENEMY_TYPES.FAST.speed') === 190 && ev('ENEMY_TYPES.FAST.fireInterval') === 1.7 &&
   ev('ENEMY_TYPES.FAST.score') === 150);
 check('MULTI fires a 3-shot spread, 200 pts',
   ev('ENEMY_TYPES.MULTI.shots') === 3 && ev('ENEMY_TYPES.MULTI.score') === 200);
 check('ARMOURED has 2 HP, is slowest, 300 pts',
-  ev('ENEMY_TYPES.ARMOURED.hp') === 2 && ev('ENEMY_TYPES.ARMOURED.speed') === 90 &&
+  ev('ENEMY_TYPES.ARMOURED.hp') === 2 && ev('ENEMY_TYPES.ARMOURED.speed') === 80 &&
   ev('ENEMY_TYPES.ARMOURED.score') === 300);
 ev('spawnEnemyTank("FAST", 640, 200); spawnEnemyTank("MULTI", 700, 200); spawnEnemyTank("ARMOURED", 760, 200);');
 check('spawned types carry their own defs',
