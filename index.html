@@ -6,7 +6,7 @@
   <title>∞SNIP3</title>
   <style>
     html, body { margin:0; padding:0; height:100%; background:#000; overflow:hidden; }
-    canvas { display:block; width:100vw; height:100vh; image-rendering: pixelated; }
+    canvas { display:block; width:100dvw; height:100dvh; touch-action:none; }
     #hud {
       position: fixed; left: 10px; top: 10px; z-index: 10;
       font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -979,23 +979,87 @@ function installAudioUnlockHooks(logFn){
     return 1.0;
   }
 
+  // Design-space scale (Gary 2026-12-07: things don't scale properly for
+  // screen sizes). The game is tuned at 720p: ship/laser/player speeds and
+  // sizes are design pixels multiplied by viewScale(), so proportions and
+  // time-to-cross the arena stay the same on a phone, the 960x540 itch
+  // embed, Retina, ultrawide and 4K. Enemy tanks already scaled this way;
+  // the player ship, lasers and movement did not.
+  function viewScale(){
+    return Math.max(0.45, Math.min(2.2, Math.min(canvas.width, canvas.height) / 720));
+  }
+  // UI text scale: same idea, clamped tighter so HUD/menu text never goes
+  // microscopic on small embeds or billboard-sized on 4K.
+  function uiFs(){
+    return Math.floor(Math.max(30, Math.min(110, Math.min(canvas.width, canvas.height) * 0.10)));
+  }
+
+  let _prevFbW = 0, _prevFbH = 0;
   function resize(){
-    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const vv = window.visualViewport;
+    const cssW = Math.max(1, (vv && vv.width) || window.innerWidth || 1);
+    const cssH = Math.max(1, (vv && vv.height) || window.innerHeight || 1);
+    // Cap DPR at 2 and the framebuffer at 2560 on the long side: uncapped
+    // DPR x quality on a 4K/Retina screen made a giant framebuffer (slow,
+    // and every fixed-pixel thing shrank). CSS stretches it back to full.
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
     const scale = presetToInternalScale(qualityPreset);
+    let targetW = Math.floor(cssW * dpr * scale);
+    let targetH = Math.floor(cssH * dpr * scale);
+    const longSide = Math.max(targetW, targetH);
+    if (longSide > 2560) {
+      const k = 2560 / longSide;
+      targetW = Math.floor(targetW * k);
+      targetH = Math.floor(targetH * k);
+    }
+    const newW = Math.max(320, targetW);
+    const newH = Math.max(180, targetH);
+    if (newW === canvas.width && newH === canvas.height && _prevFbW) return;
 
-    const targetW = Math.floor(window.innerWidth * dpr * scale);
-    const targetH = Math.floor(window.innerHeight * dpr * scale);
+    const oldW = _prevFbW || canvas.width, oldH = _prevFbH || canvas.height;
+    canvas.width = newW;
+    canvas.height = newH;
+    canvas.style.width = '100dvw';
+    canvas.style.height = '100dvh';
+    _prevFbW = newW; _prevFbH = newH;
 
-    canvas.width = Math.max(320, targetW);
-    canvas.height = Math.max(180, targetH);
+    // Rescale the live world so a resize / fullscreen / rotate mid-game
+    // keeps every entity in the same place relative to the arena instead
+    // of stranding it at old absolute coordinates.
+    if (oldW > 0 && oldH > 0 && (oldW !== newW || oldH !== newH)) {
+      try { rescaleWorld(oldW, oldH, newW, newH); } catch {}
+    }
+    log('INFO', `Resize: ${Math.round(cssW)}x${Math.round(cssH)} css, fb=${canvas.width}x${canvas.height}, viewScale=${viewScale().toFixed(2)}, preset=${qualityPreset}`);
+  }
 
-    canvas.style.width = '100vw';
-    canvas.style.height = '100vh';
-
-    log('INFO', `Resize: ${window.innerWidth}x${window.innerHeight} css, fb=${canvas.width}x${canvas.height}, preset=${qualityPreset}`);
+  function rescaleWorld(oldW, oldH, newW, newH){
+    const k = Math.min(newW, newH) / Math.min(oldW, oldH);
+    const ocx = oldW * 0.5, ocy = oldH * 0.5, ncx = newW * 0.5, ncy = newH * 0.5;
+    const px = (x) => ncx + (x - ocx) * k;
+    const py = (y) => ncy + (y - ocy) * k;
+    for (const p of players) {
+      p.x = px(p.x); p.y = py(p.y); p.vx *= k; p.vy *= k;
+      if (p.trail) for (const t of p.trail) { t.x = px(t.x); t.y = py(t.y); }
+    }
+    for (const e of enemies) {
+      e.x = px(e.x); e.y = py(e.y); e.vx *= k; e.vy *= k;
+      e.targetX = px(e.targetX); e.targetY = py(e.targetY);
+    }
+    for (const b of barriers) {
+      b.x0 = px(b.x0); b.y0 = py(b.y0); b.x1 = px(b.x1); b.y1 = py(b.y1); b.r *= k;
+    }
+    for (const L of lasers) {
+      L.x = px(L.x); L.y = py(L.y); L.px = px(L.px); L.py = py(L.py);
+      L.vx *= k; L.vy *= k;
+    }
+    for (const sp of sparks) { sp.x = px(sp.x); sp.y = py(sp.y); sp.vx *= k; sp.vy *= k; }
+    if (royaleCircleR > 0) royaleCircleR *= k;
+    if (cam.init) { cam.x = px(cam.x); cam.y = py(cam.y); }
   }
 
   window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
   resize();
 
   window.addEventListener('keydown', (e) => {
@@ -1744,7 +1808,7 @@ window.addEventListener('keyup', (e) => {
   // innerSize x DPR x quality, so fixed-pixel tanks shrank to half size
   // (and half the angular target) on Retina. 720p is the design size.
   function enemyScale(){
-    return clamp(Math.min(canvas.width, canvas.height) / 720, 0.75, 2.5);
+    return viewScale();
   }
   function enemyRadius(e){ return e.def.radius * enemyScale(); }
   const ENEMY_TYPE_KEYS = ['BASIC', 'FAST', 'MULTI', 'ARMOURED'];
@@ -1918,8 +1982,8 @@ window.addEventListener('keyup', (e) => {
 
   function spawnEnemyLaser(e, aimX, aimY){
     const dx = aimX, dy = aimY;
-    const speed = 1250;
-    const head = 30;
+    const speed = 1250 * viewScale();
+    const head = 30 * viewScale();
     const sx = e.x + dx * head;
     const sy = e.y + dy * head;
     lasers.push({
@@ -2771,7 +2835,7 @@ function startMenuMusic(){
     const n = Math.floor((26 + 46*power) * (playerCount > 8 ? 0.5 : 1));
     for (let i=0;i<n;i++){
       const ang = Math.random()*Math.PI*2;
-      const sp = (260 + 720*Math.random()) * (0.55 + 0.75*power);
+      const sp = (260 + 720*Math.random()) * (0.55 + 0.75*power) * viewScale();
       const life = 0.22 + 0.22*Math.random() + 0.10*power;
       sparks.push({
         x, y,
@@ -2782,7 +2846,7 @@ function startMenuMusic(){
         r: 255,
         g: 140 + Math.floor(90*Math.random()),
         b: 60 + Math.floor(30*Math.random()),
-        size: (1.4 + 2.4*Math.random() + 1.8*power) * shipScale(),
+        size: (1.4 + 2.4*Math.random() + 1.8*power) * shipScale() * viewScale(),
       });
     }
     if (sparks.length > SPARK_MAX) sparks.splice(0, sparks.length - SPARK_MAX);
@@ -2818,7 +2882,7 @@ function startMenuMusic(){
     for (let i=0;i<count;i++){
       const ang = (Math.PI*2) * (i / count) + (Math.random()*0.25);
       const dx = Math.cos(ang), dy = Math.sin(ang);
-      const speed = 1100 + 400*Math.random();
+      const speed = (1100 + 400*Math.random()) * viewScale();
       const sx = x + dx*8;
       const sy = y + dy*8;
       lasers.push({
@@ -2971,7 +3035,7 @@ function startMenuMusic(){
     const fX = Math.cos(ang), fY = Math.sin(ang);
     const rX = -fY, rY = fX;
 
-    const s = 18 * shipScale();
+    const s = 18 * shipScale() * viewScale();
     const tip   = {x: sx + fX * (2.2*s), y: sy + fY*(2.2*s)};
     const left  = {x: sx + fX * (-1.0*s) + rX*(0.9*s), y: sy + fY*(-1.0*s) + rY*(0.9*s)};
     const right = {x: sx + fX * (-1.0*s) - rX*(0.9*s), y: sy + fY*(-1.0*s) - rY*(0.9*s)};
@@ -3005,7 +3069,7 @@ function startMenuMusic(){
     }
 
     // Aim feeler
-    const feeler = Math.max(14, 40 * shipScale());
+    const feeler = Math.max(14, 40 * shipScale()) * viewScale();
     neonLine(sx,sy, sx+p.aimX*feeler, sy+p.aimY*feeler, 1.2, 6.0, 0.35, 0.06, {r:255,g:180,b:255});
 
     // P1 charge aura
@@ -3083,11 +3147,12 @@ function startMenuMusic(){
     if (!isMenu && !isGame) return;
 
     // Minecraft-style Tab list panel
-    const w = Math.min(canvas.width * 0.40, 520);
+    const u = viewScale();
+    const w = Math.min(canvas.width * 0.92, 520 * u);
     const rows = Math.max(1, playerCount);
-    const h = Math.min(canvas.height * 0.62, rows * 34 + 110);
-    const x = isMenu ? (canvas.width*0.5 - w*0.5) : (canvas.width - w - 20);
-    const y = isMenu ? (canvas.height*0.5 - h*0.52) : 20;
+    const h = Math.min(canvas.height * 0.62, (rows * 34 + 110) * u);
+    const x = isMenu ? (canvas.width*0.5 - w*0.5) : (canvas.width - w - 20 * u);
+    const y = isMenu ? (canvas.height*0.5 - h*0.52) : 20 * u;
     
     // Semi-transparent background
     ctx.globalCompositeOperation = 'source-over';
@@ -3104,7 +3169,7 @@ function startMenuMusic(){
     ctx.globalCompositeOperation = 'source-over';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.font = `700 18px system-ui`;
+    ctx.font = `700 ${Math.round(18*u)}px system-ui`;
     ctx.fillStyle = 'rgba(255,255,255,0.95)';
     ctx.fillText(gameMode === 'ROYALE'
       ? `ROYALE — ${aliveCount()} ALIVE / ${royaleTotal} — ${royaleMap.name}`
@@ -3120,13 +3185,13 @@ function startMenuMusic(){
     
     // Player list
     ctx.textAlign = 'left';
-    ctx.font = `600 14px ui-monospace, monospace`;
+    ctx.font = `600 ${Math.round(14*u)}px ui-monospace, monospace`;
     
-    const maxRows = Math.max(0, Math.floor((h - 110) / 35));
+    const maxRows = Math.max(0, Math.floor((h - 110*u) / (35*u)));
     for (let i = 0; i < Math.min(playerCount, players.length, maxRows); i++) {
       const p = players[i];
       if (!p) continue;
-      const py = y + 50 + i * 35;
+      const py = y + (50 + i * 35) * u;
       
       // Player number
       ctx.fillStyle = 'rgba(255,255,255,0.85)';
@@ -3148,7 +3213,7 @@ function startMenuMusic(){
     
     // Footer hint
     ctx.textAlign = 'center';
-    ctx.font = `500 11px system-ui`;
+    ctx.font = `500 ${Math.round(11*u)}px system-ui`;
     ctx.fillStyle = 'rgba(255,255,255,0.45)';
     ctx.fillText('Hold TAB to view', x + w/2, y + h - 18);
   }
@@ -3159,10 +3224,10 @@ function startMenuMusic(){
   function spawnLaserFor(p, power, lifeScale){
     const pwr = clamp(power, 0, 1);
     const dx = p.aimX, dy = p.aimY;
-    const speed = 1450 + 900*pwr;
+    const speed = (1450 + 900*pwr) * viewScale();
     const maxLife = (0.38 + 0.22*pwr) * (lifeScale || 1);
 
-    const head = Math.max(10, 30 * shipScale());
+    const head = Math.max(10, 30 * shipScale()) * viewScale();
     const sx = p.x + dx*head;
     const sy = p.y + dy*head;
 
@@ -3182,7 +3247,7 @@ function startMenuMusic(){
 
     playShootSfx();
 
-    const kick = (28 + 65*pwr) * shipScale();
+    const kick = (28 + 65*pwr) * shipScale() * viewScale();
     p.vx -= dx * kick;
     p.vy -= dy * kick;
   }
@@ -3197,7 +3262,7 @@ function startMenuMusic(){
     for (const L of lasers) {
       const t = clamp(L.life / L.maxLife, 0, 1);
       const fade = clamp((t / 0.25), 0, 1) * clamp(((1 - t) / 0.18), 0, 1);
-      const seg = 34 + 70*L.power;
+      const seg = (34 + 70*L.power) * viewScale();
       const ddx = (L.dirX ?? 1);
       const ddy = (L.dirY ?? 0);
       const x0 = L.x - ddx * seg;
@@ -3325,7 +3390,7 @@ function startMenuMusic(){
 
   function collidePlayerWithBarrier(p){
     if (!barriers.length) return;
-    const PR = 18 * shipScale();
+    const PR = 18 * shipScale() * viewScale();
     // One barrier per slice, indexed by slice (0-based; p.id is 1-based).
     const own = barriers[p.sliceIndex];
     for (const B of (own && own.slice === p.sliceIndex) ? [own] : barriers){
@@ -4072,7 +4137,7 @@ function menuItemsSettings(){
   
   function menuLayout(page=menuPage, count=null){
     const a = arena();
-    const fs = Math.floor(Math.min(canvas.width, canvas.height) * 0.10);
+    const fs = uiFs();
 
     // Default font-step scaling per page
     let stepY = fs*0.60;
@@ -4140,7 +4205,7 @@ function menuItemsSettings(){
     ctx.fillStyle = grd;
     ctx.fillRect(0,0,canvas.width, canvas.height);
 
-    const fs = Math.floor(Math.min(canvas.width, canvas.height) * 0.10);
+    const fs = uiFs();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
@@ -4261,7 +4326,7 @@ function menuItemsSettings(){
     ctx.fillStyle = grd;
     ctx.fillRect(0,0,canvas.width, canvas.height);
 
-    const fs = Math.floor(Math.min(canvas.width, canvas.height) * 0.10);
+    const fs = uiFs();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
@@ -4406,7 +4471,7 @@ function drawMenuScreen(now){
     }
 
     // Title
-    const fs = Math.floor(Math.min(canvas.width, canvas.height) * 0.10);
+    const fs = uiFs();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
@@ -4571,7 +4636,7 @@ function drawMenuScreen(now){
     ctx.fillStyle = grd;
     ctx.fillRect(0,0,canvas.width, canvas.height);
 
-    const fs = Math.floor(Math.min(canvas.width, canvas.height) * 0.10);
+    const fs = uiFs();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
@@ -4621,7 +4686,7 @@ function drawMenuScreen(now){
     ctx.fillStyle = grd;
     ctx.fillRect(0,0,canvas.width, canvas.height);
 
-    const fs = Math.floor(Math.min(canvas.width, canvas.height) * 0.10);
+    const fs = uiFs();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
@@ -4721,7 +4786,7 @@ function drawMenuScreen(now){
     ctx.globalCompositeOperation = 'source-over';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
+    const px = Math.floor(Math.max(11, Math.min(26, Math.min(canvas.width, canvas.height) * 0.020)));
     ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
     const circlePct = Math.round(100 * circleR() / arena().r);
@@ -4745,7 +4810,7 @@ function drawMenuScreen(now){
     ctx.globalCompositeOperation = 'source-over';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
+    const px = Math.floor(Math.max(11, Math.min(26, Math.min(canvas.width, canvas.height) * 0.020)));
     ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
     const scores = players.map((pl,i)=>`P${i+1}${pl.isAI?'·AI':''} ${vsScores[i]|0}`).join('  ');
@@ -4771,7 +4836,7 @@ function drawMenuScreen(now){
     ctx.globalCompositeOperation = 'source-over';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
+    const px = Math.floor(Math.max(11, Math.min(26, Math.min(canvas.width, canvas.height) * 0.020)));
     ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
     ctx.fillText(`SCORE ${String(p1.score | 0).padStart(6, '0')}   LEVEL ${snip3Level}   LIVES ${Math.max(0, p1.lives | 0)}`, canvas.width / 2, 12);
@@ -5078,7 +5143,7 @@ function drawMenuScreen(now){
     prevP1GpFire = p1Input.gpFire;
 
     // Movement tuning
-    const SPEED = 420 * (gameMode === 'ROYALE' ? Math.pow(royaleMap.worldScale || 1, 0.35) : 1);
+    const SPEED = 420 * viewScale() * (gameMode === 'ROYALE' ? Math.pow(royaleMap.worldScale || 1, 0.35) : 1);
     const SNAPPY = 18.0;
 
     // --- Update each player ---
@@ -5123,7 +5188,7 @@ function drawMenuScreen(now){
           const wob = (gameMode === 'ROYALE' ? (diff === 'easy' ? 0.55 : diff === 'hard' ? 0.22 : 0.40) : wobAmp) * Math.sin(tSec * 0.7 + p.id * 1.7);
           aim = { x: Math.cos(baseAng + wob), y: Math.sin(baseAng + wob), active: true };
           p.cooldown = Math.max(0, (p.cooldown || 0) - dt);
-          if (p.cooldown <= 0 && bestD2 < Math.min(arena().r * 1.2, 1300) ** 2) {
+          if (p.cooldown <= 0 && bestD2 < Math.min(arena().r * 1.2, 1300 * viewScale()) ** 2) {
             p.aimX = aim.x; p.aimY = aim.y;
             if (gameMode === 'ROYALE') {
               spawnLaserFor(p, 0.15, 0.45);
@@ -5230,7 +5295,7 @@ function drawMenuScreen(now){
           boostCharge = 1 - (boostDash1Timer / BOOST_START_DELAY);
           if (boostDash1Timer <= 0) {
             boostDash1Pending = false;
-            doDash(BOOST_IMPULSE_MIN, 'Boost dash (1)');
+            doDash(BOOST_IMPULSE_MIN * viewScale(), 'Boost dash (1)');
             boostWindowLeft = BOOST_DOUBLE_WINDOW;
             boostWindowT = 0;
             boostSecondUsed = false;
@@ -5248,11 +5313,11 @@ function drawMenuScreen(now){
           if (!boostSecondUsed) {
             if (shiftPressed && boostWindowT > 0.02) {
               boostSecondUsed = true;
-              doDash(BOOST_IMPULSE_MAX, 'Boost dash (2)');
+              doDash(BOOST_IMPULSE_MAX * viewScale(), 'Boost dash (2)');
               boostWindowLeft = 0;
             } else if (shiftHeld && boostWindowT >= BOOST_HOLD_TO_DOUBLE_DELAY) {
               boostSecondUsed = true;
-              doDash(BOOST_IMPULSE_MAX, 'Boost dash (2)');
+              doDash(BOOST_IMPULSE_MAX * viewScale(), 'Boost dash (2)');
               boostWindowLeft = 0;
             }
           }
@@ -5381,7 +5446,7 @@ function drawMenuScreen(now){
 
       if (L.safeTime !== undefined) L.safeTime = Math.max(0, L.safeTime - dt);
       // Player hits
-      const PLAYER_HIT_R = 18 * shipScale();
+      const PLAYER_HIT_R = 18 * shipScale() * viewScale();
       const safeExpired = ((L.safeTime ?? 0) <= 0);
       // safeTime is owner protection, not target immunity: it used to gate
       // ALL hit checks, so a fresh player laser passed straight through
@@ -5794,7 +5859,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
       if (settings.seedOverlay) {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
+        const px = Math.floor(Math.max(11, Math.min(26, Math.min(canvas.width, canvas.height) * 0.020)));
         ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
         ctx.fillStyle = `rgba(255,255,255,0.55)`;
         ctx.fillText(`SEED: ${currentSeed}`, 14, 14);
@@ -5858,7 +5923,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
       if (age < 6500) {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
-        const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
+        const px = Math.floor(Math.max(11, Math.min(26, Math.min(canvas.width, canvas.height) * 0.020)));
         ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
         const a = 0.55 * (1 - (age/6500));
         ctx.fillStyle = `rgba(255,255,255,${a})`;
