@@ -3,7 +3,7 @@
 // Gary 2026-12-06: PvP pie slices scale to any player count — up to 99
 // opponents, and you make 100 for battle royale. Each player spawns in
 // their own equal slice behind their own barrier; as players die the pie
-// re-slices slowly (one slice per 2 s) toward the alive count.
+// death takes away their wall; survivors keep original slices.
 //
 // Usage:  node tests/royale-mode.test.js
 // Exits 0 when every check passes, 1 otherwise.
@@ -258,7 +258,7 @@ NEO.menu.select(2);
 NEO.menu.activate();
 check('ROYALE opens pre-royale lobby', ev('menuPage') === 'ROYALE_LOBBY', 'page=' + ev('menuPage'));
 check('lobby map is Tiniest', NEO.menu.getItems().some(i => i.label.includes('MAP: Tiniest')), JSON.stringify(NEO.menu.getItems().map(i=>i.label)));
-NEO.menu.select(5); // START ROYALE
+NEO.menu.select(4); // START ROYALE
 NEO.menu.activate();
 check('enters GAME', ev('appMode') === 'GAME', 'appMode=' + ev('appMode'));
 check('gameMode is ROYALE', ev('gameMode') === 'ROYALE', 'gameMode=' + ev('gameMode'));
@@ -298,25 +298,29 @@ check('no NaN positions', ev('players.every(p => isFinite(p.x) && isFinite(p.y))
 check('still in GAME', ev('appMode') === 'GAME', 'appMode=' + ev('appMode'));
 
 // ---------------------------------------------------------------------------
-// 3. Shrink: deaths set the target, slices step down one per 2 s.
+// 3. Death removes the wall only — no re-slicing, survivors unchanged.
 // ---------------------------------------------------------------------------
-section('3. Pie closes in slowly');
+section('3. Wall removal, no re-slice');
 const aliveBeforeKills = ev('aliveCount()');
 const scoreBeforeKills = ev('players[0].score');
+const slicesBefore = ev('JSON.stringify(players.map(p=>[p.angMin,p.angMax,p.sliceIndex]))');
+const wallsBefore = ev('JSON.stringify(barriers.map(B=>[B.x0,B.y0,B.x1,B.y1]))');
 ev(`players.filter(p => p.alive && p.id !== 1).slice(0, 10)
       .forEach(p => eliminatePlayer(p, p.x, p.y, 0))`);
 check('10 eliminations land', ev('aliveCount()') === aliveBeforeKills - 10,
   'alive=' + ev('aliveCount()') + ' before=' + aliveBeforeKills);
 check('P1 credited 10 kills', ev('players[0].score') === scoreBeforeKills + 10,
   'score=' + ev('players[0].score'));
-check('slices have not jumped', ev('royaleSlices') === 100, 'slices=' + ev('royaleSlices'));
-pumpFrames(140); // ~2.24 s -> exactly one shrink step
-check('one slice step after ~2 s', ev('royaleSlices') === 99, 'slices=' + ev('royaleSlices'));
-check('barriers follow slices', ev('barriers.length') === 99, 'barriers=' + ev('barriers.length'));
+check('dead walls removed', ev('barriers.filter(B=>B.occupied===false).length') === ev('players.filter(p=>!p.alive).length'),
+  'wallsGone=' + ev('barriers.filter(B=>B.occupied===false).length'));
+check('dead players flagged wallRemoved', ev('players.filter(p=>!p.alive).every(p=>p.wallRemoved)'));
+pumpFrames(280); // time passes: nothing re-slices
+check('slice count fixed at 100', ev('royaleSlices') === 100 && ev('barriers.length') === 100,
+  'slices=' + ev('royaleSlices') + ' barriers=' + ev('barriers.length'));
+check('survivor slices unchanged', ev('JSON.stringify(players.map(p=>[p.angMin,p.angMax,p.sliceIndex]))') === slicesBefore);
+check('survivor walls unmoved', ev('JSON.stringify(barriers.map(B=>[B.x0,B.y0,B.x1,B.y1]))') === wallsBefore);
 check('living players still own unique slices',
   ev('new Set(players.filter(p => p.alive).map(p => p.sliceIndex)).size') === ev('aliveCount()'));
-pumpFrames(140);
-check('second slice step after ~4 s', ev('royaleSlices') === 98, 'slices=' + ev('royaleSlices'));
 
 // ---------------------------------------------------------------------------
 // 4. Your placement ends your run.

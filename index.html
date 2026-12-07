@@ -660,10 +660,10 @@ function installAudioUnlockHooks(logFn){
   // ROYALE state (Gary 2026-12-06): PvP pie slices scale to any player
   // count — up to 99 opponents, and you make 100 for battle royale.
   // Everyone spawns in their own equal slice behind their own barrier.
-  // As players die the pie re-slices slowly (one slice per 2 s) toward
-  // the alive count, so the circle visibly closes in instead of jumping.
+  // Death rule (Gary 2026-12-07): "should just take away their wall" —
+  // a dead player's barrier wall is removed and their slice opens dark;
+  // survivors keep their original slices and walls. NO re-slicing.
   const ROYALE_PLAYERS = 100;        // lobby maximum (you + 99 AI)
-  const ROYALE_SHRINK_STEP = 2.0;    // default seconds per slice step
   // Map scale structure (Gary 2026-12-07): the current map is "Tiniest",
   // the smallest. Later maps will be insanely larger, so every map carries
   // a worldScale the arena/camera can grow by; only Tiniest is playable
@@ -673,14 +673,12 @@ function installAudioUnlockHooks(logFn){
   ];
   let royaleTotal = ROYALE_PLAYERS;  // tuned player count this run
   let royaleAiDiff = 'normal';
-  let royaleResliceSec = ROYALE_SHRINK_STEP;
   let royaleMap = ROYALE_MAPS[0];
   let royaleFirstTo = 1;             // rounds: first to N royale wins
   let royaleRound = 1;
   let royaleWins = 0;                // your round wins this match
   let royaleCountdown = 0;           // seconds left before fighting
-  let royaleSlices = ROYALE_PLAYERS; // current pie slice count
-  let royaleShrinkT = 0;             // time accumulated toward next step
+  let royaleSlices = ROYALE_PLAYERS; // fixed pie slice count (never re-sliced)
   let royalePlacement = 0;           // your finishing place (0 = still in)
 
   // SNIP3 game-over state (mirrors the VICTORY trio above)
@@ -732,7 +730,6 @@ function installAudioUnlockHooks(logFn){
     // Pre-Royale lobby tuning (Gary 2026-12-07)
     royalePlayers: 100,      // total incl. you, 2..100
     royaleAiDiff: 'normal',  // easy | normal | hard
-    royaleResliceSec: 2.0,   // seconds per re-slice step, 0.5..5
     royaleFirstTo: 1,        // rounds first-to, 1..99, default 1
     royaleMap: 'tiniest',    // current map; larger maps later
     vsSlots: [
@@ -750,7 +747,6 @@ function installAudioUnlockHooks(logFn){
     if (mode === 'SNIP3') players = 1;
     const royalePlayers = Math.max(2, Math.min(ROYALE_PLAYERS, (c && c.royalePlayers | 0) || ROYALE_PLAYERS));
     const royaleAiDiff = (c && ['easy','normal','hard'].includes(c.royaleAiDiff)) ? c.royaleAiDiff : 'normal';
-    const royaleResliceSec = Math.max(0.5, Math.min(5, (c && +c.royaleResliceSec) || ROYALE_SHRINK_STEP));
     const royaleFirstTo = Math.max(1, Math.min(99, (c && c.royaleFirstTo | 0) || 1));
     const royaleMap = ROYALE_MAPS.find(m => m.playable && m.id === (c && c.royaleMap)) || ROYALE_MAPS[0];
     if (mode === 'ROYALE') players = royalePlayers; // you + AI to tuned count
@@ -780,7 +776,7 @@ function installAudioUnlockHooks(logFn){
       seed: normalizeSeed(c && c.seed != null ? c.seed : ''),
       coop: !!(c && c.coop),
       vsHumans, vsSlices: activeSlots.length, vsAiFill, vsFirstTo, vsJoined, vsPads, joinedCount, vsSlots, activeSlots,
-      royalePlayers, royaleAiDiff, royaleResliceSec, royaleFirstTo, royaleMap: royaleMap.id, royaleMapName: royaleMap.name, royaleWorldScale: royaleMap.worldScale,
+      royalePlayers, royaleAiDiff, royaleFirstTo, royaleMap: royaleMap.id, royaleMapName: royaleMap.name, royaleWorldScale: royaleMap.worldScale,
     };
   }
 
@@ -823,7 +819,6 @@ function installAudioUnlockHooks(logFn){
     snip3LevelT = 0;
     snip3LastBonus = 0;
     royaleSlices = royaleTotal;
-    royaleShrinkT = 0;
     royalePlacement = 0;
     royaleCountdown = 0;
     tSec = 0;
@@ -1523,7 +1518,7 @@ window.addEventListener('keyup', (e) => {
       const y1 = a.cy + Math.sin(a1)*r;
 
       // store center distance for spawn safety; colour follows the slice
-      // owner (re-slicing in ROYALE reassigns it to the new owner).
+      // owner. On death the wall is removed (occupied=false), never moved.
       barriers.push({ slice:i, x0,y0,x1,y1, r, color: colorForIndex(i), occupied: true });
     }
   }
@@ -1630,6 +1625,7 @@ window.addEventListener('keyup', (e) => {
         angMin: sliceA0 + i*sliceW,
         angMax: sliceA0 + (i+1)*sliceW,
         sliceIndex: i,
+        wallRemoved: false,
         driftT: 0,
         aimX: Math.cos(ang),
         aimY: Math.sin(ang),
@@ -1887,6 +1883,7 @@ window.addEventListener('keyup', (e) => {
   function collideCircleWithBarriers(o, radius){
     if (!barriers.length) return;
     for (const B of barriers) {
+      if (B.occupied === false) continue;
       const cp = closestPointOnSeg(o.x, o.y, B.x0, B.y0, B.x1, B.y1);
       const dx = o.x - cp.x;
       const dy = o.y - cp.y;
@@ -2061,8 +2058,21 @@ window.addEventListener('keyup', (e) => {
 
   function drawPlayerSlices(){
     const a = arena();
-    // ROYALE: only living slices draw — the pie closes over the fallen.
+    // Living slices draw in colour; a dead player's slice stays where it
+    // was but opens dark (wall removed, no re-slicing).
     const list = (gameMode === 'ROYALE' || gameMode === 'VS') ? players.filter(p => p.alive) : players;
+    if (gameMode === 'ROYALE' || gameMode === 'VS') {
+      for (const p of players) {
+        if (p.alive) continue;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.beginPath();
+        ctx.moveTo(a.cx, a.cy);
+        ctx.arc(a.cx, a.cy, a.r * 0.985, p.angMin, p.angMax);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fill();
+      }
+    }
 
     // soft fill wedges (subtle)
     for (const p of list){
@@ -2753,10 +2763,19 @@ function startMenuMusic(){
     spawnMiniLasers(x,y);
   }
 
+  // Death takes away their wall: barrier removed (no draw, no ricochet,
+  // no collision), slice opens dark, survivors' slices/walls unchanged.
+  function removeWall(p){
+    p.wallRemoved = true;
+    const B = barriers[p.sliceIndex];
+    if (B && B.slice === p.sliceIndex) B.occupied = false;
+  }
+
   function eliminatePlayer(p, x, y, byId){
     if (!p || !p.alive) return;
     const aliveBefore = players.filter(pp => pp.alive).length;
     p.alive = false;
+    if (gameMode === 'VS' || gameMode === 'ROYALE') removeWall(p);
     playZapSfx();
     spawnExplosion(x,y,1.1);
     log('INFO', `${gameMode}: P${p.id} eliminated${(byId!=null && byId>=0)?` by P${byId+1}`:''}`);
@@ -2781,11 +2800,8 @@ function startMenuMusic(){
       } else if (alive.length <= 1) {
         const w = alive.length ? alive[0].id - 1 : byId;
         finishVsRound((w == null || w < 0) ? 0 : w);
-      } else {
-        // Elimination re-slices the pie among the living (same closing
-        // pie as ROYALE, immediate at VS scale).
-        resliceRoyale(alive.length);
       }
+      // Otherwise play continues: dead wall gone, survivors unchanged.
     }
   }
 
@@ -3231,7 +3247,7 @@ function startMenuMusic(){
     // One barrier per slice, indexed by slice (0-based; p.id is 1-based).
     const own = barriers[p.sliceIndex];
     for (const B of (own && own.slice === p.sliceIndex) ? [own] : barriers){
-      if (B.slice !== p.sliceIndex) continue;
+      if (B.slice !== p.sliceIndex || B.occupied === false) continue;
       const cp = closestPointOnSeg(p.x,p.y, B.x0,B.y0,B.x1,B.y1);
       const dx = p.x - cp.x;
       const dy = p.y - cp.y;
@@ -3437,7 +3453,7 @@ function startMenuMusic(){
   }
 
   // ---------------------------
-  // ROYALE: you + 99, one slice + barrier each, pie closes in
+  // ROYALE: you + 99, one slice + wall each; death removes the wall
   // ---------------------------
   // Fresh royale: stagger the AI's first shots deterministically so the
   // opening second isn't 99 lasers at once.
@@ -3445,12 +3461,10 @@ function startMenuMusic(){
     const c = activeConfig || {};
     royaleTotal = c.royalePlayers || players.length || ROYALE_PLAYERS;
     royaleAiDiff = c.royaleAiDiff || 'normal';
-    royaleResliceSec = c.royaleResliceSec || ROYALE_SHRINK_STEP;
     royaleFirstTo = c.royaleFirstTo || 1;
     royaleMap = ROYALE_MAPS.find(m => m.id === c.royaleMap) || ROYALE_MAPS[0];
     if (!keepMatch) { royaleRound = 1; royaleWins = 0; }
     royaleSlices = royaleTotal;
-    royaleShrinkT = 0;
     royalePlacement = 0;
     royaleCountdown = 3.0;
     for (let i = 0; i < players.length; i++) {
@@ -3460,7 +3474,7 @@ function startMenuMusic(){
       // Wide stagger: the first AI shots spread over ~9 s, not one volley.
       players[i].cooldown = 1.0 + ((i * 0.37) % 9.0);
     }
-    log('INFO', `ROYALE lobby: map ${royaleMap.name} (worldScale ${royaleMap.worldScale}), ${players.length} players, AI ${royaleAiDiff}, re-slice ${royaleResliceSec}s, first to ${royaleFirstTo}, round ${royaleRound}`);
+    log('INFO', `ROYALE lobby: map ${royaleMap.name} (worldScale ${royaleMap.worldScale}), ${players.length} players, AI ${royaleAiDiff}, first to ${royaleFirstTo}, round ${royaleRound}`);
   }
 
   // Next royale round (R on the round-over screen): same tuned lobby
@@ -3471,56 +3485,6 @@ function startMenuMusic(){
     startGame(Object.assign({}, activeConfig, { seed: '' }));
     royaleWins = wins; royaleRound = round;
     log('INFO', `ROYALE round ${royaleRound} (wins ${royaleWins}/${royaleFirstTo})`);
-  }
-
-  // Re-divide the pie among the living: equal slices again, in angular
-  // order, one fresh barrier per slice in the owner's colour. Players
-  // keep their positions; constrainToSlice slides anyone the closing
-  // pie has pushed across a seam back inside their slice.
-  function resliceRoyale(n){
-    const a = arena();
-    const alive = players.filter(p => p.alive);
-    // The pie keeps `count` slices even when fewer are alive: empty
-    // slices stay dark while the count creeps down one step at a time.
-    // (Capping count at the alive count would jump straight there and
-    // defeat the slow close.)
-    const count = Math.max(1, n | 0);
-    const key = (p) => {
-      let ang = Math.atan2(p.y - a.cy, p.x - a.cx) + Math.PI / 2;
-      ang %= TAU; if (ang < 0) ang += TAU;
-      return ang;
-    };
-    alive.sort((p, q) => key(p) - key(q));
-    const sliceW = TAU / count;
-    for (let k = 0; k < alive.length; k++) {
-      // Spread the living evenly over the remaining slices so empty
-      // slices are distributed, not clustered in one wedge.
-      const idx = Math.min(count - 1, Math.floor(k * count / Math.max(1, alive.length)));
-      alive[k].sliceIndex = idx;
-      alive[k].angMin = -Math.PI / 2 + idx * sliceW;
-      alive[k].angMax = -Math.PI / 2 + (idx + 1) * sliceW;
-    }
-    initBarriers(count);
-    for (const B of barriers) B.occupied = false;
-    for (const p of alive) {
-      const B = barriers[p.sliceIndex];
-      if (B) { B.color = p.color; B.occupied = true; }
-    }
-    royaleSlices = count;
-    log('INFO', `ROYALE: pie re-sliced to ${count} (${alive.length} alive)`);
-  }
-
-  // Deaths set the target; the slice count steps down ONE per interval
-  // so the pie creeps closed slowly instead of jumping.
-  function updateRoyale(dt){
-    if (gameMode !== 'ROYALE') return;
-    const alive = aliveCount();
-    if (royaleSlices <= alive) { royaleShrinkT = 0; return; }
-    royaleShrinkT += dt;
-    if (royaleShrinkT >= royaleResliceSec) {
-      royaleShrinkT = 0;
-      resliceRoyale(royaleSlices - 1);
-    }
   }
 
   function sampleGamepadForPlayer(playerIndex, padIndex){
@@ -3837,7 +3801,7 @@ function startMenuMusic(){
   // is Tiniest, the smallest; later maps are insanely larger (worldScale).
   function royaleLobbySummary(){
     const pc = pendingConfig;
-    return `${ROYALE_MAPS.find(m=>m.id===pc.royaleMap)?.name || 'Tiniest'} • ${pc.royalePlayers} SLICES • AI ${pc.royaleAiDiff.toUpperCase()} • RE-SLICE ${pc.royaleResliceSec.toFixed(1)}S • FIRST TO ${pc.royaleFirstTo}`;
+    return `${ROYALE_MAPS.find(m=>m.id===pc.royaleMap)?.name || 'Tiniest'} • ${pc.royalePlayers} SLICES • AI ${pc.royaleAiDiff.toUpperCase()} • FIRST TO ${pc.royaleFirstTo}`;
   }
   function menuItemsRoyaleLobby(){
     const pc = pendingConfig;
@@ -3856,11 +3820,6 @@ function startMenuMusic(){
       { kind:'slider', key:'royaleAiDiff',
         labelFn: () => `AI DIFFICULTY: ${pc.royaleAiDiff.toUpperCase()}`,
         onLeft: () => cycleDiff(-1), onRight: () => cycleDiff(1), action: () => cycleDiff(1) },
-      { kind:'slider', key:'royaleReslice',
-        labelFn: () => `RE-SLICE SPEED: EVERY ${pc.royaleResliceSec.toFixed(1)}S`,
-        onLeft: () => { pc.royaleResliceSec = Math.max(0.5, +(pc.royaleResliceSec - 0.5).toFixed(1)); },
-        onRight: () => { pc.royaleResliceSec = Math.min(5, +(pc.royaleResliceSec + 0.5).toFixed(1)); },
-        action: () => { pc.royaleResliceSec = pc.royaleResliceSec >= 5 ? 0.5 : +(pc.royaleResliceSec + 0.5).toFixed(1); } },
       { kind:'slider', key:'royaleRounds',
         labelFn: () => `ROUNDS: FIRST TO ${pc.royaleFirstTo}`,
         onLeft: () => { pc.royaleFirstTo = Math.max(1, pc.royaleFirstTo - 1); },
@@ -3872,7 +3831,7 @@ function startMenuMusic(){
         onLeft: () => cycleMap(-1), onRight: () => cycleMap(1), action: () => cycleMap(1) },
       { labelFn: () => `START ROYALE — ${royaleLobbySummary()}`,
         action: () => { startGame({ mode:'ROYALE', royalePlayers: pc.royalePlayers, royaleAiDiff: pc.royaleAiDiff,
-          royaleResliceSec: pc.royaleResliceSec, royaleFirstTo: pc.royaleFirstTo, royaleMap: pc.royaleMap }); } },
+          royaleFirstTo: pc.royaleFirstTo, royaleMap: pc.royaleMap }); } },
       { label: 'BACK', action: () => { menuPage = 'MAIN'; menuSel = 2; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); } },
     ];
   }
@@ -5010,7 +4969,7 @@ function drawMenuScreen(now){
       // A dead SNIP3 tank doesn't move, drift, or leave a trail while it
       // waits for the respawn / game-over timer (VS dead players keep the
       // old drift behaviour — untouched). Dead ROYALE players are out:
-      // their slice goes dark and the pie closes over it.
+      // their wall is taken away and their slice opens dark.
       if ((gameMode === 'SNIP3' || gameMode === 'ROYALE' || gameMode === 'VS') && !p.alive) continue;
 
       // Inputs
@@ -5213,8 +5172,6 @@ function drawMenuScreen(now){
 
     // SNIP3: enemies, level machine, death/respawn timers.
     if (gameMode === 'SNIP3') updateSnip3(dt);
-    // ROYALE: the pie closes in as players fall.
-    if (gameMode === 'ROYALE') updateRoyale(dt);
 
     // Lasers update + ricochet off screen edges
     const minX = LASER_RADIUS;
@@ -5236,6 +5193,7 @@ function drawMenuScreen(now){
       // Kept lightweight: first hit only per step.
       if (barriers.length) {
         for (const B of barriers) {
+          if (B.occupied === false) continue; // dead player's wall is gone
           const t = segmentsIntersect(L.px, L.py, L.x, L.y, B.x0, B.y0, B.x1, B.y1);
           if (t !== null) {
             const hx = L.px + (L.x - L.px) * t;
@@ -5930,7 +5888,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
           alive: aliveCount(),
           slices: gameMode === 'ROYALE' ? royaleSlices : players.length,
           placement: royalePlacement,
-          royale: gameMode === 'ROYALE' ? { total: royaleTotal, aiDiff: royaleAiDiff, resliceSec: royaleResliceSec,
+          royale: gameMode === 'ROYALE' ? { total: royaleTotal, aiDiff: royaleAiDiff, wallsRemoved: barriers.filter(B=>B.occupied===false).length,
             map: royaleMap.name, worldScale: royaleMap.worldScale, firstTo: royaleFirstTo,
             round: royaleRound, wins: royaleWins, countdown: royaleCountdown } : null
         };

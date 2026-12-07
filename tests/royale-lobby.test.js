@@ -3,7 +3,7 @@
 // Gary 2026-12-06: PvP pie slices scale to any player count — up to 99
 // opponents, and you make 100 for battle royale. Each player spawns in
 // their own equal slice behind their own barrier; as players die the pie
-// re-slices slowly (one slice per 2 s) toward the alive count.
+// death takes away their wall; survivors keep original slices.
 //
 // Usage:  node tests/royale-mode.test.js
 // Exits 0 when every check passes, 1 otherwise.
@@ -246,20 +246,20 @@ check('lobby opens', ev('menuPage')==='ROYALE_LOBBY');
 let items=NEO.menu.getItems().map(i=>i.label);
 check('players default 100', items[0].includes('PLAYERS: 100 (YOU + 99 AI)'), items[0]);
 check('AI default normal', items[1].includes('AI DIFFICULTY: NORMAL'), items[1]);
-check('re-slice default 2.0s', items[2].includes('EVERY 2.0S'), items[2]);
-check('rounds default first to 1', items[3].includes('FIRST TO 1'), items[3]);
-check('map Tiniest smallest 1x', items[4]==='MAP: Tiniest (1x — SMALLEST)', items[4]);
-check('start summary', items[5].includes('START ROYALE — Tiniest • 100 SLICES'), items[5]);
+check('no re-slice tuning in lobby', !items.join(' ').includes('RE-SLICE'), items.join(' | '));
+check('rounds default first to 1', items[2].includes('FIRST TO 1'), items[2]);
+check('map Tiniest smallest 1x', items[3]==='MAP: Tiniest (1x — SMALLEST)', items[3]);
+check('start summary', items[4].includes('START ROYALE — Tiniest • 100 SLICES'), items[4]);
 check('only playable map is Tiniest', ev("ROYALE_MAPS.filter(m=>m.playable).length")===1 && ev("ROYALE_MAPS[0].worldScale")===1);
 
 section('1. Tune lobby');
-ev("pendingConfig.royalePlayers=12; pendingConfig.royaleAiDiff='hard'; pendingConfig.royaleResliceSec=0.5; pendingConfig.royaleFirstTo=3;");
+ev("pendingConfig.royalePlayers=12; pendingConfig.royaleAiDiff='hard'; pendingConfig.royaleFirstTo=3;");
 items=NEO.menu.getItems().map(i=>i.label);
-check('summary reflects tuning', items[5].includes('12 SLICES • AI HARD • RE-SLICE 0.5S • FIRST TO 3'), items[5]);
-NEO.menu.select(6); NEO.menu.activate(); // BACK
+check('summary reflects tuning', items[4].includes('12 SLICES • AI HARD • FIRST TO 3'), items[4]);
+NEO.menu.select(5); NEO.menu.activate(); // BACK
 check('back to main', ev('menuPage')==='MAIN');
 NEO.menu.select(2); NEO.menu.activate();
-NEO.menu.select(5); NEO.menu.activate(); // START
+NEO.menu.select(4); NEO.menu.activate(); // START
 check('tuned players/slices/barriers', ev('players.length')===12 && ev('royaleSlices')===12 && ev('barriers.length')===12);
 check('spawn behind barrier all', ev(`players.every(p=>{const a=arena();return Math.hypot(p.x-a.cx,p.y-a.cy)>barriers[p.sliceIndex].r;})`));
 check('AI hard assigned', ev("players.slice(1).every(p=>p.isAI&&p.aiDiff==='hard')"));
@@ -268,9 +268,12 @@ let st=NEO.game.getState();
 check('state exposes lobby tuning', st.royale && st.royale.map==='Tiniest' && st.royale.total===12 && st.royale.firstTo===3, JSON.stringify(st.royale));
 pumpFrames(200); // countdown done
 check('countdown finished', ev('royaleCountdown')===0);
+const slicesBefore = ev('JSON.stringify(players.map(p=>[p.angMin,p.angMax,p.sliceIndex]))');
 ev("players.filter(p=>p.alive&&p.id!==1).slice(0,3).forEach(p=>eliminatePlayer(p,p.x,p.y,0))");
-pumpFrames(40); // 0.64s > 0.5 reslice
-check('fast re-slice stepped', ev('royaleSlices')===11, 'slices='+ev('royaleSlices'));
+pumpFrames(200);
+check('death removes walls, no re-slice', ev('royaleSlices')===12 && ev('barriers.length')===12 && ev('barriers.filter(B=>B.occupied===false).length')===3,
+  'slices='+ev('royaleSlices')+' wallsGone='+ev('barriers.filter(B=>B.occupied===false).length'));
+check('survivor slices unchanged', ev('JSON.stringify(players.map(p=>[p.angMin,p.angMax,p.sliceIndex]))')===slicesBefore);
 
 section('2. Rounds');
 ev("for(let i=1;i<players.length;i++) if(players[i].alive) eliminatePlayer(players[i],players[i].x,players[i].y,0)");
@@ -280,8 +283,8 @@ check('next round fresh tuned pie', ev('royaleRound')===2 && ev('players.length'
 
 section('3. Clamps');
 NEO.game.quit();
-NEO.game.start('ROYALE',{royalePlayers:500,royaleFirstTo:500,royaleResliceSec:99,royaleAiDiff:'bogus',royaleMap:'huge'});
-check('clamped to 100/99/5/normal/Tiniest', ev('players.length')===100 && ev('royaleFirstTo')===99 && ev('royaleResliceSec')===5 && ev('royaleAiDiff')==='normal' && ev('royaleMap.name')==='Tiniest');
+NEO.game.start('ROYALE',{royalePlayers:500,royaleFirstTo:500,royaleAiDiff:'bogus',royaleMap:'huge'});
+check('clamped to 100/99/normal/Tiniest', ev('players.length')===100 && ev('royaleFirstTo')===99 && ev('royaleAiDiff')==='normal' && ev('royaleMap.name')==='Tiniest');
 NEO.game.quit();
 NEO.game.start('ROYALE',{players:4});
 check('explicit players honored', ev('players.length')===4 && ev('barriers.length')===4);

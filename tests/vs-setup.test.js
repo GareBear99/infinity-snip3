@@ -238,7 +238,7 @@ function pressKey(key) { dispatchKey(key); dispatchKeyUp(key); }
 
 // ---------------------------------------------------------------------------
 // Checks: VS setup slots Human/AI/Off + difficulty, rounds first-to
-// 1..99 default 1, countdown, elimination re-slice, rematch, press-join.
+// 1..99 default 1, countdown, death removes wall, rematch, press-join.
 let passed=0, failed=0;
 function check(name,cond,detail){ if(cond){passed++;console.log('  PASS  '+name);} else {failed++;console.log('  FAIL  '+name+(detail?' — '+detail:''));} }
 const NEO=sandbox.NEOVECTR;
@@ -278,17 +278,20 @@ const frozenX = ev('players[0].x');
 pumpFrames(30);
 check('countdown freezes play', ev('players[0].x')===frozenX && ev('lasers.length')===0);
 ev('vsCountdown=0;');
-// Elimination re-slices pie among living
+// Death takes away their wall; survivors keep original slices
 const n0 = ev('players.length');
+const vsSlicesBefore = ev('JSON.stringify(players.map(p=>[p.angMin,p.angMax,p.sliceIndex]))');
 ev('eliminatePlayer(players[players.length-1], players[players.length-1].x, players[players.length-1].y, 0)');
-check('elimination re-slices to alive count', ev('barriers.length')===n0-1, 'barriers='+ev('barriers.length'));
+check('death removes wall only', ev('barriers.length')===n0 && ev('barriers.filter(B=>B.occupied===false).length')===1 && ev('players[players.length-1].wallRemoved'),
+  'barriers='+ev('barriers.length')+' wallsGone='+ev('barriers.filter(B=>B.occupied===false).length'));
+check('survivor slices unchanged', ev('JSON.stringify(players.map(p=>[p.angMin,p.angMax,p.sliceIndex]))')===vsSlicesBefore);
 // Round wins tracked, first-to 2: kill down to one alive -> round 1 winner, next round after banner
 ev('players.slice(1).forEach(p=>{ if(p.alive) eliminatePlayer(p,p.x,p.y,0); })');
 check('round winner score tracked', ev('vsScores[0]')===1, 'scores='+ev('JSON.stringify(vsScores)'));
 check('match not over at first-to 2', ev('appMode')==='GAME');
 pumpFrames(160); // banner 2.2s -> next round
 check('next round starts with countdown', ev('vsRound')===2 && ev('vsCountdown')>0, 'round='+ev('vsRound'));
-check('all players respawned alive behind barriers', ev('players.every(p=>p.alive)') && ev('barriers.length')===ev('players.length'));
+check('all players respawned alive behind barriers', ev('players.every(p=>p.alive)') && ev('barriers.length')===ev('players.length') && ev('barriers.every(B=>B.occupied)'));
 ev('vsCountdown=0;');
 ev('players.slice(1).forEach(p=>{ if(p.alive) eliminatePlayer(p,p.x,p.y,0); })');
 check('match winner screen at first-to', ev('appMode')==='VICTORY' && ev('vsMatchWinner')===0 && ev('vsScores[0]')===2);

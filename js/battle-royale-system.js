@@ -5,10 +5,10 @@
  * 
  * Epic 99-player battle royale mode with:
  * - Up to 99 total players (8 human + 91 AI)
- * - Dynamic pie grid that shrinks as players are eliminated
+ * - Fixed pie grid; death takes away that player's wall, slice opens dark
  * - Audio-reactive glow effects (players, walls, lasers pulse to beat)
  * - AI opponents with varying skill levels
- * - Battle royale mechanics (shrinking arena, survival)
+ * - Battle royale mechanics (wall removal on death, survival)
  * - Real-time elimination tracking
  * - Placement system (1st, 2nd, 3rd, etc.)
  * - Spectator mode when eliminated
@@ -32,15 +32,11 @@ const BattleRoyale = {
   eliminatedPlayers: [],       // Array of {id, placement, time}
   placement: 1,                // Current placement (99, 98, 97...)
   
-  // Arena shrinking — the pie circle starts MASSIVE (99 slices, one per
-  // player) and creeps smaller as players die. Deaths set the target;
-  // the count only steps down one slice per interval, so the circle
-  // changes SLOWLY and visibly instead of jumping.
-  shrinkEnabled: true,
-  currentSlices: 99,           // Current number of pie slices
-  targetSlices: 99,            // Target after next shrink
-  shrinkProgress: 0,           // 0 to 1 within the current step interval
-  shrinkStepInterval: 2.0,     // Seconds per slice step (the "slowly" pacing)
+  // Fixed pie (Gary 2026-12-07): death just takes away their wall.
+  // Slice count/geometry never changes; survivors keep original slices.
+  currentSlices: 99,           // Fixed number of pie slices
+  targetSlices: 99,            // Always equals currentSlices (no re-slice)
+  wallsRemoved: 0,             // Walls taken away by deaths
   
   // Audio reactivity
   audioEnergy: 0,
@@ -52,7 +48,6 @@ const BattleRoyale = {
   // Game state
   gameMode: 'WARMUP',          // 'WARMUP', 'ACTIVE', 'ENDGAME', 'FINISHED'
   warmupTime: 5,               // Seconds before game starts
-  timeSinceLastShrink: 0,      // Seconds since the last slice step
   
   // Visual effects
   wallGlowPulse: 0,
@@ -180,6 +175,7 @@ function initBattleRoyalePlayers(totalPlayers, humanPlayers, arena) {
   BattleRoyale.targetSlices = totalPlayers;
   BattleRoyale.alivePlayers = [];
   BattleRoyale.eliminatedPlayers = [];
+  BattleRoyale.wallsRemoved = 0;
   BattleRoyale.placement = totalPlayers;
   
   const players = [];
@@ -269,10 +265,9 @@ function eliminatePlayer(player) {
   
   BattleRoyale.placement--;
   
-  // Trigger arena shrink
-  if (BattleRoyale.shrinkEnabled && BattleRoyale.alivePlayers.length < BattleRoyale.currentSlices) {
-    BattleRoyale.targetSlices = BattleRoyale.alivePlayers.length;
-  }
+  // Death takes away their wall; slice opens dark, geometry unchanged.
+  player.wallRemoved = true;
+  BattleRoyale.wallsRemoved++;
   
   // Check for victory
   if (BattleRoyale.alivePlayers.length === 1) {
@@ -286,52 +281,11 @@ function eliminatePlayer(player) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
- * Update arena shrinking animation
- * The pie circle changes SLOWLY: deaths set targetSlices, but the slice
- * count only steps down one slice per interval, so the circle visibly
- * creeps inward instead of jumping to the target all at once.
- * (Before: a ~3.3s timer, then a jump straight to the target.)
- * @param {number} dt - Delta time
- * @param {Array} [players] - Players (slice boundaries are redistributed on each step)
+ * No arena shrinking / re-slicing: kept as a no-op for API compatibility.
+ * Death removes the wall only; survivors keep original slices.
  */
-function updateArenaShrink(dt, players) {
-  if (BattleRoyale.currentSlices <= BattleRoyale.targetSlices) {
-    BattleRoyale.shrinkProgress = 0;
-    BattleRoyale.timeSinceLastShrink = 0;
-    return;
-  }
-  BattleRoyale.timeSinceLastShrink += dt;
-  BattleRoyale.shrinkProgress = Math.min(1, BattleRoyale.timeSinceLastShrink / BattleRoyale.shrinkStepInterval);
-  if (BattleRoyale.timeSinceLastShrink >= BattleRoyale.shrinkStepInterval) {
-    BattleRoyale.timeSinceLastShrink = 0;
-    BattleRoyale.shrinkProgress = 0;
-    BattleRoyale.currentSlices -= 1;
-    if (players) recalculateSlices(players, BattleRoyale.currentSlices);
-    console.log(`[BattleRoyale] Arena shrunk to ${BattleRoyale.currentSlices} slices`);
-  }
-}
-
-/**
- * Recalculate player slice boundaries after shrink
- * @param {Array} players - Array of players
- * @param {number} sliceCount - New slice count
- */
-function recalculateSlices(players, sliceCount) {
-  const TAU = Math.PI * 2;
-  const alivePlayerIndices = players
-    .map((p, i) => ({ p, i }))
-    .filter(({ p }) => p.alive)
-    .map(({ i }) => i);
-  
-  // Redistribute slices among alive players
-  for (let i = 0; i < alivePlayerIndices.length; i++) {
-    const playerIdx = alivePlayerIndices[i];
-    const player = players[playerIdx];
-    
-    player.angMin = (TAU * i) / sliceCount;
-    player.angMax = (TAU * (i + 1)) / sliceCount;
-  }
-}
+function updateArenaShrink(dt, players) { /* intentionally no geometry change */ }
+function recalculateSlices(players, sliceCount) { /* slices are fixed */ }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // AI BEHAVIOR
@@ -715,4 +669,4 @@ window.BattleRoyaleSystem = {
 };
 
 console.log('[BattleRoyale] System loaded - Up to 99 players supported');
-console.log('[BattleRoyale] Audio-reactive visuals • Dynamic shrinking arena • Music by TRNDSTR');
+console.log('[BattleRoyale] Audio-reactive visuals • Wall removal on death • Music by TRNDSTR');
