@@ -253,8 +253,12 @@ check('item 2 is ROYALE', mainItems[2] && mainItems[2].label === 'ROYALE',
 // ---------------------------------------------------------------------------
 // 1. ROYALE starts: you + 99, one slice + barrier each.
 // ---------------------------------------------------------------------------
-section('1. Start ROYALE from the menu');
+section('1. Start ROYALE from the menu (via pre-royale lobby)');
 NEO.menu.select(2);
+NEO.menu.activate();
+check('ROYALE opens pre-royale lobby', ev('menuPage') === 'ROYALE_LOBBY', 'page=' + ev('menuPage'));
+check('lobby map is Tiniest', NEO.menu.getItems().some(i => i.label.includes('MAP: Tiniest')), JSON.stringify(NEO.menu.getItems().map(i=>i.label)));
+NEO.menu.select(5); // START ROYALE
 NEO.menu.activate();
 check('enters GAME', ev('appMode') === 'GAME', 'appMode=' + ev('appMode'));
 check('gameMode is ROYALE', ev('gameMode') === 'ROYALE', 'gameMode=' + ev('gameMode'));
@@ -288,7 +292,7 @@ check('slice colours are distinct',
 //    while everyone is alive.
 // ---------------------------------------------------------------------------
 section('2. AI plays');
-pumpFrames(90); // 1.44 s
+pumpFrames(320); // countdown 3s + ~2.1 s fighting
 check('AI has fired lasers', ev('lasers.length') > 0, 'lasers=' + ev('lasers.length'));
 check('no NaN positions', ev('players.every(p => isFinite(p.x) && isFinite(p.y))'));
 check('still in GAME', ev('appMode') === 'GAME', 'appMode=' + ev('appMode'));

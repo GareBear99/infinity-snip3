@@ -662,8 +662,23 @@ function installAudioUnlockHooks(logFn){
   // Everyone spawns in their own equal slice behind their own barrier.
   // As players die the pie re-slices slowly (one slice per 2 s) toward
   // the alive count, so the circle visibly closes in instead of jumping.
-  const ROYALE_PLAYERS = 100;
-  const ROYALE_SHRINK_STEP = 2.0; // seconds per slice step
+  const ROYALE_PLAYERS = 100;        // lobby maximum (you + 99 AI)
+  const ROYALE_SHRINK_STEP = 2.0;    // default seconds per slice step
+  // Map scale structure (Gary 2026-12-07): the current map is "Tiniest",
+  // the smallest. Later maps will be insanely larger, so every map carries
+  // a worldScale the arena/camera can grow by; only Tiniest is playable
+  // now — larger entries join this list when they actually exist.
+  const ROYALE_MAPS = [
+    { id:'tiniest', name:'Tiniest', worldScale:1, playable:true },
+  ];
+  let royaleTotal = ROYALE_PLAYERS;  // tuned player count this run
+  let royaleAiDiff = 'normal';
+  let royaleResliceSec = ROYALE_SHRINK_STEP;
+  let royaleMap = ROYALE_MAPS[0];
+  let royaleFirstTo = 1;             // rounds: first to N royale wins
+  let royaleRound = 1;
+  let royaleWins = 0;                // your round wins this match
+  let royaleCountdown = 0;           // seconds left before fighting
   let royaleSlices = ROYALE_PLAYERS; // current pie slice count
   let royaleShrinkT = 0;             // time accumulated toward next step
   let royalePlacement = 0;           // your finishing place (0 = still in)
@@ -714,6 +729,12 @@ function installAudioUnlockHooks(logFn){
     vsJoined: [true,false,false,false,false,false,false,false], // P1 always in
     vsPads: [null,null,null,null,null,null,null,null], // pad index per slot
     // Each slot assignable Human / AI (Easy/Normal/Hard) / Off.
+    // Pre-Royale lobby tuning (Gary 2026-12-07)
+    royalePlayers: 100,      // total incl. you, 2..100
+    royaleAiDiff: 'normal',  // easy | normal | hard
+    royaleResliceSec: 2.0,   // seconds per re-slice step, 0.5..5
+    royaleFirstTo: 1,        // rounds first-to, 1..99, default 1
+    royaleMap: 'tiniest',    // current map; larger maps later
     vsSlots: [
       {kind:'human',diff:'normal'},{kind:'human',diff:'normal'},
       {kind:'ai',diff:'normal'},{kind:'ai',diff:'normal'},
@@ -727,7 +748,12 @@ function installAudioUnlockHooks(logFn){
     const mode = (c && (c.mode === 'VS' || c.mode === 'ROYALE')) ? c.mode : 'SNIP3';
     let players = Math.max(1, Math.min(8, (c && c.players | 0) || 1));
     if (mode === 'SNIP3') players = 1;
-    if (mode === 'ROYALE') players = ROYALE_PLAYERS; // you + 99
+    const royalePlayers = Math.max(2, Math.min(ROYALE_PLAYERS, (c && c.royalePlayers | 0) || ROYALE_PLAYERS));
+    const royaleAiDiff = (c && ['easy','normal','hard'].includes(c.royaleAiDiff)) ? c.royaleAiDiff : 'normal';
+    const royaleResliceSec = Math.max(0.5, Math.min(5, (c && +c.royaleResliceSec) || ROYALE_SHRINK_STEP));
+    const royaleFirstTo = Math.max(1, Math.min(99, (c && c.royaleFirstTo | 0) || 1));
+    const royaleMap = ROYALE_MAPS.find(m => m.playable && m.id === (c && c.royaleMap)) || ROYALE_MAPS[0];
+    if (mode === 'ROYALE') players = royalePlayers; // you + AI to tuned count
     const vsHumans = Math.max(2, Math.min(8, (c && c.vsHumans | 0) || 2));
     const vsSlices = Math.max(2, Math.min(8, (c && c.vsSlices | 0) || players || 2));
     const vsAiFill = !(c && c.vsAiFill === false);
@@ -754,6 +780,7 @@ function installAudioUnlockHooks(logFn){
       seed: normalizeSeed(c && c.seed != null ? c.seed : ''),
       coop: !!(c && c.coop),
       vsHumans, vsSlices: activeSlots.length, vsAiFill, vsFirstTo, vsJoined, vsPads, joinedCount, vsSlots, activeSlots,
+      royalePlayers, royaleAiDiff, royaleResliceSec, royaleFirstTo, royaleMap: royaleMap.id, royaleMapName: royaleMap.name, royaleWorldScale: royaleMap.worldScale,
     };
   }
 
@@ -795,9 +822,10 @@ function installAudioUnlockHooks(logFn){
     snip3StateT = 0;
     snip3LevelT = 0;
     snip3LastBonus = 0;
-    royaleSlices = ROYALE_PLAYERS;
+    royaleSlices = royaleTotal;
     royaleShrinkT = 0;
     royalePlacement = 0;
+    royaleCountdown = 0;
     tSec = 0;
     keys.clear();
     aimMode = 'mouse';
@@ -810,6 +838,7 @@ function installAudioUnlockHooks(logFn){
   // seed the RNG -> barriers -> players -> reset combat state -> flip to GAME.
   function startGame(config) {
     const merged = Object.assign({}, pendingConfig, config || {});
+    if (config && config.mode === 'ROYALE' && config.players && !config.royalePlayers) merged.royalePlayers = config.players;
     if (config && config.players && !config.vsSlots) {
       merged.vsSlices = config.players;
       merged._playersExplicit = true;
@@ -2745,7 +2774,7 @@ function startMenuMusic(){
         // Your run ends on your placement (no spectator mode yet); the
         // last alive overall wins the royale.
         if (p.id === 1 || alive.length <= 1) {
-          if (alive.length === 1 && alive[0].id === 1) royalePlacement = 1;
+          if (alive.length === 1 && alive[0].id === 1) { royalePlacement = 1; royaleWins++; }
           const w = alive.length ? alive[0].id - 1 : byId;
           endVsRound((w == null || w < 0) ? 0 : w);
         }
@@ -2981,7 +3010,7 @@ function startMenuMusic(){
     ctx.font = `700 18px system-ui`;
     ctx.fillStyle = 'rgba(255,255,255,0.95)';
     ctx.fillText(gameMode === 'ROYALE'
-      ? `ROYALE — ${aliveCount()} ALIVE / ${ROYALE_PLAYERS}`
+      ? `ROYALE — ${aliveCount()} ALIVE / ${royaleTotal} — ${royaleMap.name}`
       : `PLAYERS (${playerCount}/8)`, x + w/2, y + 12);
     
     // Divider line
@@ -3412,16 +3441,36 @@ function startMenuMusic(){
   // ---------------------------
   // Fresh royale: stagger the AI's first shots deterministically so the
   // opening second isn't 99 lasers at once.
-  function initRoyaleRun(){
-    royaleSlices = ROYALE_PLAYERS;
+  function initRoyaleRun(keepMatch){
+    const c = activeConfig || {};
+    royaleTotal = c.royalePlayers || players.length || ROYALE_PLAYERS;
+    royaleAiDiff = c.royaleAiDiff || 'normal';
+    royaleResliceSec = c.royaleResliceSec || ROYALE_SHRINK_STEP;
+    royaleFirstTo = c.royaleFirstTo || 1;
+    royaleMap = ROYALE_MAPS.find(m => m.id === c.royaleMap) || ROYALE_MAPS[0];
+    if (!keepMatch) { royaleRound = 1; royaleWins = 0; }
+    royaleSlices = royaleTotal;
     royaleShrinkT = 0;
     royalePlacement = 0;
+    royaleCountdown = 3.0;
     for (let i = 0; i < players.length; i++) {
       players[i].score = 0;
+      players[i].isAI = i > 0;
+      players[i].aiDiff = royaleAiDiff;
       // Wide stagger: the first AI shots spread over ~9 s, not one volley.
       players[i].cooldown = 1.0 + ((i * 0.37) % 9.0);
     }
-    log('INFO', `ROYALE: ${players.length} players, ${royaleSlices} slices`);
+    log('INFO', `ROYALE lobby: map ${royaleMap.name} (worldScale ${royaleMap.worldScale}), ${players.length} players, AI ${royaleAiDiff}, re-slice ${royaleResliceSec}s, first to ${royaleFirstTo}, round ${royaleRound}`);
+  }
+
+  // Next royale round (R on the round-over screen): same tuned lobby
+  // config, fresh pie, wins carried. Match ends when wins reach first-to.
+  function nextRoyaleRound(){
+    if (!activeConfig || activeConfig.mode !== 'ROYALE') return;
+    const wins = royaleWins, round = royaleRound + 1;
+    startGame(Object.assign({}, activeConfig, { seed: '' }));
+    royaleWins = wins; royaleRound = round;
+    log('INFO', `ROYALE round ${royaleRound} (wins ${royaleWins}/${royaleFirstTo})`);
   }
 
   // Re-divide the pie among the living: equal slices again, in angular
@@ -3468,7 +3517,7 @@ function startMenuMusic(){
     const alive = aliveCount();
     if (royaleSlices <= alive) { royaleShrinkT = 0; return; }
     royaleShrinkT += dt;
-    if (royaleShrinkT >= ROYALE_SHRINK_STEP) {
+    if (royaleShrinkT >= royaleResliceSec) {
       royaleShrinkT = 0;
       resliceRoyale(royaleSlices - 1);
     }
@@ -3709,7 +3758,7 @@ function startMenuMusic(){
     return [
       { labelFn: (now) => snip3MenuLabel(now), action: () => { startGame({ mode: 'SNIP3' }); log('INFO','Mode: ∞ SNIP3 (infinite sniper)'); } },
       { label: 'VS MODE', action: () => { menuPage = 'VS_PRE'; menuSel = 0; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); log('INFO','VS: Pre-menu opened'); } },
-      { label: 'ROYALE', action: () => { startGame({ mode: 'ROYALE' }); log('INFO','Mode: ROYALE (you + 99, one slice each)'); } },
+      { label: 'ROYALE', action: () => { menuPage = 'ROYALE_LOBBY'; menuSel = 0; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); log('INFO','ROYALE: pre-royale lobby opened'); } },
       { label: 'SETTINGS', action: () => { 
         menuPage = 'SETTINGS'; 
         menuSel = 0;
@@ -3782,6 +3831,50 @@ function startMenuMusic(){
       action: () => { startGame({ mode:'VS', vsSlots: pendingConfig.vsSlots, vsFirstTo: pendingConfig.vsFirstTo, vsPads: pendingConfig.vsPads }); } });
     items.push({ label: 'BACK', action: () => { menuPage = 'VS_PRE'; menuSel = 0; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); } });
     return items;
+  }
+
+  // Pre-Royale lobby (Gary 2026-12-07): tune before the drop. Current map
+  // is Tiniest, the smallest; later maps are insanely larger (worldScale).
+  function royaleLobbySummary(){
+    const pc = pendingConfig;
+    return `${ROYALE_MAPS.find(m=>m.id===pc.royaleMap)?.name || 'Tiniest'} • ${pc.royalePlayers} SLICES • AI ${pc.royaleAiDiff.toUpperCase()} • RE-SLICE ${pc.royaleResliceSec.toFixed(1)}S • FIRST TO ${pc.royaleFirstTo}`;
+  }
+  function menuItemsRoyaleLobby(){
+    const pc = pendingConfig;
+    const cycleDiff = (dir) => { const o=['easy','normal','hard']; pc.royaleAiDiff = o[(o.indexOf(pc.royaleAiDiff)+dir+3)%3]; };
+    const cycleMap = (dir) => {
+      const playable = ROYALE_MAPS.filter(m=>m.playable);
+      const i = Math.max(0, playable.findIndex(m=>m.id===pc.royaleMap));
+      pc.royaleMap = playable[(i+dir+playable.length)%playable.length].id;
+    };
+    return [
+      { kind:'slider', key:'royalePlayers',
+        labelFn: () => `PLAYERS: ${pc.royalePlayers} (YOU + ${pc.royalePlayers-1} AI)`,
+        onLeft: () => { pc.royalePlayers = Math.max(2, pc.royalePlayers - 1); },
+        onRight: () => { pc.royalePlayers = Math.min(ROYALE_PLAYERS, pc.royalePlayers + 1); },
+        action: () => { pc.royalePlayers = pc.royalePlayers >= ROYALE_PLAYERS ? 2 : Math.min(ROYALE_PLAYERS, pc.royalePlayers + 10); } },
+      { kind:'slider', key:'royaleAiDiff',
+        labelFn: () => `AI DIFFICULTY: ${pc.royaleAiDiff.toUpperCase()}`,
+        onLeft: () => cycleDiff(-1), onRight: () => cycleDiff(1), action: () => cycleDiff(1) },
+      { kind:'slider', key:'royaleReslice',
+        labelFn: () => `RE-SLICE SPEED: EVERY ${pc.royaleResliceSec.toFixed(1)}S`,
+        onLeft: () => { pc.royaleResliceSec = Math.max(0.5, +(pc.royaleResliceSec - 0.5).toFixed(1)); },
+        onRight: () => { pc.royaleResliceSec = Math.min(5, +(pc.royaleResliceSec + 0.5).toFixed(1)); },
+        action: () => { pc.royaleResliceSec = pc.royaleResliceSec >= 5 ? 0.5 : +(pc.royaleResliceSec + 0.5).toFixed(1); } },
+      { kind:'slider', key:'royaleRounds',
+        labelFn: () => `ROUNDS: FIRST TO ${pc.royaleFirstTo}`,
+        onLeft: () => { pc.royaleFirstTo = Math.max(1, pc.royaleFirstTo - 1); },
+        onRight: () => { pc.royaleFirstTo = Math.min(99, pc.royaleFirstTo + 1); },
+        action: () => { pc.royaleFirstTo = pc.royaleFirstTo >= 99 ? 1 : Math.min(99, pc.royaleFirstTo + 5); } },
+      { kind:'slider', key:'royaleMap',
+        labelFn: () => { const m = ROYALE_MAPS.find(x=>x.id===pc.royaleMap) || ROYALE_MAPS[0];
+          return `MAP: ${m.name} (${m.worldScale}x — SMALLEST)`; },
+        onLeft: () => cycleMap(-1), onRight: () => cycleMap(1), action: () => cycleMap(1) },
+      { labelFn: () => `START ROYALE — ${royaleLobbySummary()}`,
+        action: () => { startGame({ mode:'ROYALE', royalePlayers: pc.royalePlayers, royaleAiDiff: pc.royaleAiDiff,
+          royaleResliceSec: pc.royaleResliceSec, royaleFirstTo: pc.royaleFirstTo, royaleMap: pc.royaleMap }); } },
+      { label: 'BACK', action: () => { menuPage = 'MAIN'; menuSel = 2; menuPageEnterT0 = performance.now(); playMenuSwitchSfx(); } },
+    ];
   }
 
   function menuItemsVSCustom(){
@@ -3920,6 +4013,7 @@ function menuItemsSettings(){
     if (menuPage === 'CREDITS') return menuItemsCredits();
     if (menuPage === 'VS_PRE') return menuItemsVSPre();
     if (menuPage === 'VS_SETUP') return menuItemsVSSetup();
+    if (menuPage === 'ROYALE_LOBBY') return menuItemsRoyaleLobby();
     if (menuPage === 'VS_CUSTOM') return menuItemsVSCustom();
     return menuItemsMain();
   }
@@ -3944,7 +4038,7 @@ function menuItemsSettings(){
       bandBottom = canvas.height - fs*0.65;
     }
 
-    if (page === 'VS_SETUP') {
+    if (page === 'VS_SETUP' || page === 'ROYALE_LOBBY') {
       stepY = fs*0.34;
       bandTop = a.cy*0.86;
       bandBottom = canvas.height - fs*0.45;
@@ -4329,7 +4423,7 @@ function drawMenuScreen(now){
       const isSel = i === menuSel;
       const glow = isSel ? 0.85 + 0.15*Math.sin(t*6.0) : 0.55;
       ctx.globalCompositeOperation = 'lighter';
-      ctx.font = `${isSel ? 800 : 650} ${Math.floor(fs*(menuPage==='VS_SETUP'?0.30:0.42))}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
+      ctx.font = `${isSel ? 800 : 650} ${Math.floor(fs*((menuPage==='VS_SETUP'||menuPage==='ROYALE_LOBBY')?0.30:0.42))}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
       ctx.fillStyle = `rgba(120,255,255,${glow})`;
       {
         // Dynamic selector arrow: size + x offset based on the current label width (works for any menu).
@@ -4405,7 +4499,9 @@ function drawMenuScreen(now){
     ctx.textBaseline = 'bottom';
     ctx.font = `500 ${Math.floor(fs*0.24)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.fillText(menuPage==='VS_SETUP' ? '←/→: Human/AI/Off • ENTER: AI difficulty • press pad button to join • 2-8: join' : 'ENTER/A: select • ↑/↓: navigate • ESC/B: back', a.cx, canvas.height - fs*0.25);
+    ctx.fillText(menuPage==='VS_SETUP' ? '←/→: Human/AI/Off • ENTER: AI difficulty • press pad button to join • 2-8: join'
+      : menuPage==='ROYALE_LOBBY' ? 'PRE-ROYALE LOBBY — ←/→: tune • ENTER: jump/start • ESC/B: back • larger maps later'
+      : 'ENTER/A: select • ↑/↓: navigate • ESC/B: back', a.cx, canvas.height - fs*0.25);
 
     applyBrightnessPass();
   }
@@ -4434,7 +4530,7 @@ function drawMenuScreen(now){
     drawTubeText(isRoyale ? 'ROYALE OVER' : 'ROUND OVER', a.cx, a.cy*0.40, Math.floor(fs*0.70), 'rgba(175,75,255,ALPHA)', 0.80 + 0.20*pulse, 0.16);
 
     const winLabel = isRoyale
-      ? (royalePlacement === 1 ? 'YOU WIN' : `#${royalePlacement || ROYALE_PLAYERS} OF ${ROYALE_PLAYERS}`)
+      ? (royalePlacement === 1 ? (royaleWins >= royaleFirstTo ? 'YOU WIN' : `ROUND ${royaleRound} YOURS`) : `#${royalePlacement || royaleTotal} OF ${royaleTotal}`)
       : (winnerId >= 0) ? `PLAYER ${winnerId+1} WINS THE MATCH` : 'WINNER';
     const c = isRoyale
       ? (players[0] ? players[0].color : colorForIndex(0))
@@ -4447,13 +4543,15 @@ function drawMenuScreen(now){
     ctx.font = `600 ${Math.floor(fs*0.28)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.30)';
     ctx.fillText(isRoyale
-      ? `Kills ${players[0] ? (players[0].score | 0) : 0} — last alive wins.`
+      ? `Kills ${players[0] ? (players[0].score | 0) : 0} — ${royaleMap.name} • round ${royaleRound} • wins ${royaleWins}/${royaleFirstTo} — last alive wins.`
       : `Rounds ${vsScores.join(' - ')}  (first to ${vsFirstTo})`, a.cx, a.cy*0.65);
 
     ctx.textBaseline = 'bottom';
     ctx.font = `600 ${Math.floor(fs*0.24)}px system-ui, -apple-system, Segoe UI, Roboto, Arial`;
     ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.fillText(gameMode==='VS' ? 'R: REMATCH  •  PRESS ANYTHING ELSE: MENU' : 'PRESS ANYTHING TO RETURN', a.cx, canvas.height - fs*0.25);
+    ctx.fillText(gameMode==='VS' ? 'R: REMATCH  •  PRESS ANYTHING ELSE: MENU'
+      : gameMode==='ROYALE' ? 'R: NEXT ROUND / REMATCH  •  PRESS ANYTHING ELSE: MENU'
+      : 'PRESS ANYTHING TO RETURN', a.cx, canvas.height - fs*0.25);
 
     applyBrightnessPass();
   }
@@ -4551,7 +4649,16 @@ function drawMenuScreen(now){
     const px = Math.floor(Math.min(canvas.width, canvas.height) * 0.020);
     ctx.font = `600 ${px}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.fillText(`ROYALE   ${aliveCount()} ALIVE   KILLS ${p1.score | 0}`, canvas.width / 2, 12);
+    ctx.fillText(`ROYALE ${royaleMap.name}   ${aliveCount()}/${royaleTotal} ALIVE   KILLS ${p1.score | 0}   ROUND ${royaleRound} WINS ${royaleWins}/${royaleFirstTo}`, canvas.width / 2, 12);
+    if (royaleCountdown > 0) {
+      const a = arena();
+      ctx.textBaseline = 'middle';
+      ctx.font = `800 ${Math.floor(px*4)}px system-ui, sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillText(String(Math.ceil(royaleCountdown)), a.cx, a.cy);
+      ctx.font = `700 ${Math.floor(px*1.4)}px system-ui, sans-serif`;
+      ctx.fillText(`${royaleMap.name} — ${royaleTotal} SLICES`, a.cx, a.cy - px*3);
+    }
   }
 
 
@@ -4767,6 +4874,10 @@ function drawMenuScreen(now){
       else updateVs(dt);
       return;
     }
+    if (gameMode === 'ROYALE' && royaleCountdown > 0) {
+      royaleCountdown = Math.max(0, royaleCountdown - dt);
+      return;
+    }
     
     // Update lobby overlay timer
     updateLobbyOverlay(dt);
@@ -4925,20 +5036,20 @@ function drawMenuScreen(now){
         }
         if (target) {
           // Difficulty: aim error (wobble), reaction/fire cadence.
-          const diff = (gameMode === 'VS') ? (p.aiDiff || 'normal') : 'normal';
+          const diff = p.aiDiff || 'normal';
           const wobAmp = diff === 'easy' ? 0.55 : diff === 'hard' ? 0.14 : 0.32;
           const lead = diff === 'hard' ? 0.25 : diff === 'normal' ? 0.10 : 0;
           const tx2 = target.x + (target.vx || 0) * lead;
           const ty2 = target.y + (target.vy || 0) * lead;
           const baseAng = Math.atan2(ty2 - p.y, tx2 - p.x);
-          const wob = (gameMode === 'ROYALE' ? 0.40 : wobAmp) * Math.sin(tSec * 0.7 + p.id * 1.7);
+          const wob = (gameMode === 'ROYALE' ? (diff === 'easy' ? 0.55 : diff === 'hard' ? 0.22 : 0.40) : wobAmp) * Math.sin(tSec * 0.7 + p.id * 1.7);
           aim = { x: Math.cos(baseAng + wob), y: Math.sin(baseAng + wob), active: true };
           p.cooldown = Math.max(0, (p.cooldown || 0) - dt);
           if (p.cooldown <= 0 && bestD2 < (arena().r * 1.2) ** 2) {
             p.aimX = aim.x; p.aimY = aim.y;
             if (gameMode === 'ROYALE') {
               spawnLaserFor(p, 0.15, 0.45);
-              p.cooldown = 16.0 + ((p.id * 0.53) % 10.0);
+              p.cooldown = (diff === 'easy' ? 24.0 : diff === 'hard' ? 10.0 : 16.0) + ((p.id * 0.53) % 10.0);
             } else {
               spawnLaserFor(p, 0.15);
               p.cooldown = diff === 'easy' ? 3.2 : diff === 'hard' ? 1.4 : 2.2;
@@ -5399,7 +5510,7 @@ function drawMenuScreen(now){
 
       // Left/Right adjustments (Settings sliders)
       const cur = items[menuSel];
-      if (menuPage === 'SETTINGS' || menuPage === 'VS_SETUP') {
+      if (menuPage === 'SETTINGS' || menuPage === 'VS_SETUP' || menuPage === 'ROYALE_LOBBY') {
         if ((left || gpLeft) && !(prevMenuLeft || prevGpLeft)) { if (cur && cur.onLeft) { cur.onLeft(); playMenuSwitchSfx(); } }
         if ((right || gpRight) && !(prevMenuRight || prevGpRight)) { if (cur && cur.onRight) { cur.onRight(); playMenuSwitchSfx(); } }
       }
@@ -5508,6 +5619,8 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
       const mouseAny = mouseDown;
       if (victoryTimer > 0.25 && gameMode === 'VS' && keys.has('KeyR')) {
         rematchVs();
+      } else if (victoryTimer > 0.25 && gameMode === 'ROYALE' && keys.has('KeyR')) {
+        nextRoyaleRound();
       } else if (victoryTimer > 0.25 && (gpAny || keyAny || mouseAny)) {
         goMenu();
         playMenuSwitchSfx();
@@ -5707,7 +5820,7 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
     // Menu navigation
     menu: {
       goto(page) {
-        if (!['MAIN', 'SETTINGS', 'CREDITS', 'VS_PRE', 'VS_CUSTOM', 'VS_SETUP'].includes(page)) {
+        if (!['MAIN', 'SETTINGS', 'CREDITS', 'VS_PRE', 'VS_CUSTOM', 'VS_SETUP', 'ROYALE_LOBBY'].includes(page)) {
           throw new Error(`Invalid page: ${page}`);
         }
         menuPage = page;
@@ -5816,7 +5929,10 @@ if (!gcLocked && mouseDown && !menuClickDown && rainbowBtnRect && rainbowBtnRect
           isPaused: appMode === 'PAUSE',
           alive: aliveCount(),
           slices: gameMode === 'ROYALE' ? royaleSlices : players.length,
-          placement: royalePlacement
+          placement: royalePlacement,
+          royale: gameMode === 'ROYALE' ? { total: royaleTotal, aiDiff: royaleAiDiff, resliceSec: royaleResliceSec,
+            map: royaleMap.name, worldScale: royaleMap.worldScale, firstTo: royaleFirstTo,
+            round: royaleRound, wins: royaleWins, countdown: royaleCountdown } : null
         };
       }
     },
